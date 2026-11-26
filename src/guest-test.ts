@@ -8,7 +8,10 @@ const cpus = params.has("cpus") ? Number(params.get("cpus")) : undefined;
 const memoryMiB = params.has("mem") ? Number(params.get("mem")) : undefined;
 const cacheParam = params.get("cache"); // "fresh": drop a saved guest, "0": neither save nor restore
 const cache = cacheParam === "fresh" ? "fresh" : cacheParam !== "0";
-const guest = createSlidevGuest({ cpus, memoryMiB, cache, prefetchImage: params.get("prefetch") !== "0" });
+const guest = createSlidevGuest({
+	cpus, memoryMiB, cache, prefetchImage: params.get("prefetch") !== "0",
+	nodeOptions: params.get("node") ?? undefined, imageUrl: params.get("image") ?? undefined, distroUrl: params.get("distro") ?? undefined, // e.g. an OUT= build of image/build.sh
+});
 const statusEl = document.getElementById("status")!;
 const logEl = document.getElementById("log")!;
 const frame = document.getElementById("preview") as HTMLIFrameElement;

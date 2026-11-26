@@ -40,9 +40,22 @@ layouts, `v-click` and Shiki highlighting all run as they would on your laptop.
   outline is parsed in the page with Slidev's slide-splitting rules, and
   clicking a slide or moving the cursor drives the deck through
   `__slidev__.nav`.
+- **Warm image.** At build time, `image/warm.mjs` boots the image in unkernel
+  under Node, runs Slidev on the sample deck, and bakes Vite's optimized
+  dependencies and Node's compile cache into `/app`. `image/manifest.mjs`
+  records the images' sizes and hashes, and the guest checks them at boot.
 - **Warm starts.** Once the preview has loaded, the VM is snapshotted to
-  IndexedDB. The next visit restores the snapshot in seconds instead of
-  booting and starting Slidev again.
+  IndexedDB, and the snapshot is checked by size and SHA-256 before use. The
+  next visit restores it instead of booting and starting Slidev again.
+
+Measured in headless Chrome 151 on an 8-core Linux box:
+
+| | Slidev ready | First slide rendered |
+|---|---|---|
+| First visit (fresh boot) | about 50 s | about 140 s |
+| Later visits (snapshot restore) | about 5 s | about 10 s |
+
+After that, edits reach the preview by HMR in about 1–5 s.
 
 ## Run it
 
@@ -52,7 +65,7 @@ Edge 137+, Firefox 153+, Safari 27+).
 ```sh
 pnpm install
 pnpm assets          # downloads alpine.erofs from the unkernel release
-pnpm image           # builds public/images/slidev.erofs (needs libzstd-dev, liblz4-dev, uuid-dev, autotools)
+pnpm image           # builds public/images/slidev.erofs + manifest.json, about 8 min (needs libzstd-dev, liblz4-dev, uuid-dev, autotools)
 pnpm dev             # http://localhost:5173
 ```
 
@@ -71,8 +84,8 @@ node test/app.e2e.mjs         # the whole app against the real guest (dev server
 
 ## Limits
 
-- **The first start is slow.** Node and Vite run on an emulated aarch64 CPU.
-  Later visits restore the saved VM.
+- **The first start is slow (about 2 minutes).** Node, Vite, UnoCSS and
+  Shiki run on an emulated aarch64 CPU. Later visits restore the saved VM.
 - **The snapshot is large.** It takes about 900 MB of IndexedDB.
 - **Only the default theme is available.** The guest has no network, so
   themes and addons must be baked into the image (`image/app/package.json`).

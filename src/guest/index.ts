@@ -47,6 +47,8 @@ export interface SlidevGuestOptions {
 	 * on the next start(). Default true. "fresh": ignore and drop a saved one.
 	 */
 	cache?: boolean | "fresh";
+	/** Extra flags for Slidev's Node (before the script: V8 flags too), for experiments. */
+	nodeOptions?: string;
 }
 
 const WORK = "/work";
@@ -59,6 +61,11 @@ const PATH = "/opt/slidev/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr
 
 /** A saved guest could not be used: boot fresh. */
 class RestoreFailed extends Error {}
+/** The disk bytes the guest got are not the images' (manifest.json): boot again, past the HTTP cache. */
+class ImageCorrupt extends Error {}
+
+/** public/images/manifest.json (image/manifest.mjs): size and MD5 of each image. */
+type Manifest = Record<string, { size: number; md5: string }>;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -79,6 +86,8 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 	let stopped = false;
 	/** Set from the log stream when Slidev's wrapper reports its exit. */
 	let slidevExit: string | null = null;
+	/** Set by verifyDisks() when the disk bytes are wrong: waitForServer() gives up at once. */
+	let diskProblem: string | null = null;
 	let cacheMode = opts.cache ?? true;
 
 	// writeSlides(): the newest markdown wins; writes run one at a time, and a
@@ -177,6 +186,7 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		let tries = 0;
 		for (;;) {
 			if (stopped) throw new Error("stopped");
+			if (diskProblem) throw new ImageCorrupt(diskProblem);
 			if (slidevExit) throw new Error(`Slidev exited before it was ready (${slidevExit}); see the log`);
 			try {
 				const res = await kernel.fetch(`http://localhost:${port}${base()}`, { signal: AbortSignal.timeout(15000) });
@@ -192,19 +202,76 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 	/** Where each image is now (URL, ETag, size): a saved guest is only good for the same images. */
 	async function probeDisks(urls: string[]) {
 		return Promise.all(urls.map(async (url) => {
+			const name = new URL(url).pathname;
 			try {
 				const h = await fetch(url, { method: "HEAD", cache: "no-cache" });
-				return { url, size: Number(h.headers.get("content-length")) || 0, id: `${url}#${h.headers.get("etag") ?? h.headers.get("last-modified") ?? ""}#${h.headers.get("content-length") ?? ""}` };
-			} catch {
-				return { url, size: 0, id: `${url}#?` };
+				if (!h.ok) throw new Error(`HTTP ${h.status}`);
+				return { url, size: Number(h.headers.get("content-length")) || 0, id: `${name}#${h.headers.get("etag") ?? h.headers.get("last-modified") ?? ""}#${h.headers.get("content-length") ?? ""}` };
+			} catch (e) {
+				throw new Error(`The disk image ${name} is not reachable (${(e as Error)?.message ?? e})`);
 			}
 		}));
 	}
 
-	async function boot(markdown: string) {
+	/** What each disk should hold (manifest.json beside the image), or null where unknown or out of date. */
+	async function expected(manifestUrl: string, disks: Array<{ url: string; size: number }>): Promise<Array<{ size: number; md5: string } | null>> {
+		let m: Manifest | null = null;
+		try {
+			const r = await fetch(manifestUrl, { cache: "no-cache" });
+			if (r.ok) m = await r.json() as Manifest;
+		} catch { /* none */ }
+		if (!m) { hostLog("[guest] no images manifest: the disk bytes are not checked"); return disks.map(() => null); }
+		return disks.map((d) => {
+			const name = new URL(d.url).pathname.split("/").pop()!;
+			const e = m![name];
+			if (!e) return null;
+			if (e.size !== d.size) { hostLog(`[guest] manifest.json says ${name} has ${e.size} bytes, the server ${d.size}: not checked (rebuild the manifest)`); return null; }
+			return e;
+		});
+	}
+
+	/**
+	 * Check the bytes the guest reads from /dev/wda and /dev/wdb against the
+	 * manifest (md5sum in the guest, about 1.5 s; it also leaves the image in
+	 * the guest's page cache). The problem, or null when they match.
+	 */
+	async function verifyDisks(k: WorkerKernel, want: Array<{ size: number; md5: string } | null>): Promise<string | null> {
+		const devs = ["/dev/wda", "/dev/wdb"].filter((_, i) => want[i]);
+		if (!devs.length) return null;
+		try {
+			const t = performance.now();
+			const r = await k.exec("md5sum", devs, { user: "root" });
+			const got = new Map(r.stdout.trim().split("\n").map((l) => { const [h, d] = l.trim().split(/\s+/); return [d, h] as const; }));
+			const bad = ["/dev/wda", "/dev/wdb"].flatMap((d, i) => want[i] && got.get(d) !== want[i]!.md5 ? [`${d} is ${got.get(d) ?? "unreadable"}, not ${want[i]!.md5}`] : []);
+			if (bad.length) return (diskProblem = `the disk images arrived damaged: ${bad.join("; ")}`);
+			hostLog(`[guest] disk images verified (md5, ${Math.round(performance.now() - t)} ms)`);
+			return null;
+		} catch (e) {
+			// Not evidence of damage (the guest may be stopping): say so, and go on.
+			hostLog(`[guest] the disk images could not be checked (${(e as Error)?.message ?? e})`);
+			return null;
+		}
+	}
+
+	/** Start Slidev in a session of its own (stdin /dev/null, output to the log): nothing ties it to a vsock connection. */
+	async function launchSlidev() {
+		const args = ["node_modules/@slidev/cli/bin/slidev.mjs", "slides.md", "--port", String(port), "--bind", "127.0.0.1", "--base", base(), "--log", "info"];
+		slidevExit = null;
+		await mustSh("starting Slidev", [
+			`cd ${WORK}`,
+			// NODE_ENV is part of Vite's deps-cache hash, and NODE_COMPILE_CACHE is where the image keeps
+			// Node's code cache: both as the build's warm-up run had them (image/warm.mjs).
+			`export LD_LIBRARY_PATH=/opt/slidev/lib PATH=${PATH} NODE_ENV=development NO_COLOR=1 HOME=/root NODE_COMPILE_CACHE=${WORK}/.cache/node`,
+			`setsid sh -c ${q(`node ${[...(opts.nodeOptions?.split(/\s+/).filter(Boolean) ?? []), ...args].map(q).join(" ")}; echo "${EXIT_MARK}$?]"`)} </dev/null >>${LOG} 2>&1 &`,
+		].join("\n"));
+	}
+
+	/** bust: a query added to the image URLs, so that nothing comes from the HTTP cache (after damaged bytes). */
+	async function boot(markdown: string, bust = "") {
 		latest = markdown;
 		version++;
 		slidevExit = null;
+		diskProblem = null;
 
 		// ---- checking ----
 		set("checking", "Checking browser support");
@@ -222,9 +289,11 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 
 		const consoleText = new TextDecoder();
 		const abs = (u: string) => new URL(u, location.href).href;
-		const distroUrl = abs(opts.distroUrl ?? "/images/alpine.erofs");
-		const imageUrl = abs(opts.imageUrl ?? "/images/slidev.erofs");
+		const busted = (u: string) => bust ? `${u}${u.includes("?") ? "&" : "?"}v=${bust}` : u;
+		const distroUrl = busted(abs(opts.distroUrl ?? "/images/alpine.erofs"));
+		const imageUrl = busted(abs(opts.imageUrl ?? "/images/slidev.erofs"));
 		const [distroDisk, imageDisk] = await probeDisks([distroUrl, imageUrl]);
+		const want = await expected(new URL("manifest.json", imageUrl).href, [distroDisk!, imageDisk!]);
 		const prefetch = opts.prefetchImage !== false && imageDisk!.size ? { prefetch: imageDisk!.size } : {};
 		const common: CreateKernelOptions = {
 			cpus,
@@ -249,9 +318,7 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 			try {
 				set("booting", `Restoring the saved guest (${mib(meta.bytes)})`);
 				const tr = performance.now();
-				const data = await snapcache.loadData();
-				if (!data) throw new Error("it is gone");
-				const snap = decodeSnapshot(data);
+				const snap = decodeSnapshot(await snapcache.loadData(meta)); // size and SHA-256 checked
 				// transferRestore: the snapshot's memory goes to the worker without a copy (it is used once).
 				kernel = await createKernel({ ...common, worker: true, restore: snap, transferRestore: true }) as WorkerKernel;
 				vmId = meta.vmId;
@@ -293,13 +360,19 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 			set("starting", "Resuming Slidev");
 			mounted = true;
 			kick();
+			// The saved guest dropped its file cache: it reads the images again, so check them too.
+			const check = verifyDisks(k, want);
 			try {
 				await followLog(k, false);
 				await flushed(); // the saved Slidev had another deck: this one first, so the preview never shows that
 				await waitForServer(k, 20_000);
 			} catch (e) {
+				const bad = await check;
+				if (bad) throw new ImageCorrupt(bad);
 				throw new RestoreFailed(`the restored Slidev does not answer (${(e as Error)?.message ?? e})`);
 			}
+			const bad = await check;
+			if (bad) throw new ImageCorrupt(bad);
 		} else {
 			// ---- mounting ----
 			set("mounting", "Mounting the Slidev runtime");
@@ -309,6 +382,7 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 				"mkdir -p /opt/slidev /tmp/ov/up /tmp/ov/wk /work",
 				"mountpoint -q /opt/slidev || mount -t erofs -o ro /dev/wdb /opt/slidev",
 				"mountpoint -q /work || mount -t overlay overlay -o lowerdir=/opt/slidev/app,upperdir=/tmp/ov/up,workdir=/tmp/ov/wk /work",
+				"echo 1 > /proc/sys/kernel/print-fatal-signals || true", // a crash leaves its registers in dmesg
 				`cat > ${SLIDES}`,
 				`: > ${LOG}`,
 			].join("\n"), md);
@@ -320,19 +394,30 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 			// ---- starting ----
 			set("starting", "Starting Slidev (Node.js, then Vite)");
 			await followLog(k, true);
-			const args = ["node_modules/@slidev/cli/bin/slidev.mjs", "slides.md", "--port", String(port), "--bind", "127.0.0.1", "--base", base(), "--log", "info"];
-			// Its own session, stdin from /dev/null and output to the log: nothing ties it to a vsock connection.
-			await mustSh("starting Slidev", [
-				`cd ${WORK}`,
-				`export LD_LIBRARY_PATH=/opt/slidev/lib PATH=${PATH} NODE_ENV=development NO_COLOR=1 HOME=/root`,
-				`setsid sh -c ${q(`node ${args.map(q).join(" ")}; echo "${EXIT_MARK}$?]"`)} </dev/null >>${LOG} 2>&1 &`,
-			].join("\n"));
-			await waitForServer(k, 15 * 60_000, () => set("starting", "Starting Slidev (Node.js loads Vite and Slidev: about a minute)"));
+			const check = verifyDisks(k, want); // beside Slidev's start, which it hardly slows
+			for (let attempt = 1; ; attempt++) {
+				await launchSlidev();
+				try {
+					await waitForServer(k, 15 * 60_000, () => set("starting", "Starting Slidev (Node.js loads Vite and Slidev: about a minute)"));
+					break;
+				} catch (e) {
+					const bad = await check;
+					if (bad) throw new ImageCorrupt(bad);
+					const code = Number(slidevExit);
+					if (!slidevExit || !(code > 128) || attempt >= 2 || stopped) throw e;
+					// Killed by a signal (139: SIGSEGV) with intact images: say what the kernel saw, and try once more.
+					const dmesg = await sh("dmesg | tail -n 40").then((r) => r.stdout, () => "");
+					hostLog(`[guest] Slidev crashed (exit ${code}); the kernel's log:\n${dmesg.trimEnd()}\n[guest] starting Slidev again`);
+					set("starting", "Slidev crashed; starting it again");
+				}
+			}
+			const bad = await check;
+			if (bad) throw new ImageCorrupt(bad);
 		}
 		await sw;
 		set("ready", restored ? "Slidev is running (resumed)" : "Slidev is running");
 		hostLog(`[guest] ready in ${status.elapsedMs} ms: ${base()}`);
-		if (cacheMode && !restored) void saveWhenWarm(k, { format: SNAP_FORMAT, disks: diskIds, cpus, memoryMiB, vmId, port, savedAt: 0, bytes: 0 });
+		if (cacheMode && !restored) void saveWhenWarm(k, { format: SNAP_FORMAT, disks: diskIds, cpus, memoryMiB, vmId, port, savedAt: 0, bytes: 0, sha256: "" });
 	}
 
 	/** Whether no tab holds this vmId's lock (preview-ws.ts holds it while a guest serves it). */
@@ -360,9 +445,11 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 			const snap = await k.snapshot({ dropCaches: true });
 			const tsnap = performance.now() - ts;
 			const bytes = encodeSnapshot(snap) as Uint8Array<ArrayBuffer>;
+			const digest = await snapcache.sha256(bytes);
 			const tenc = performance.now() - ts - tsnap;
-			await snapcache.save({ ...meta, savedAt: Date.now(), bytes: bytes.byteLength }, bytes);
-			hostLog(`[guest] saved the warm guest for the next start: ${mib(bytes.byteLength)} (snapshot ${Math.round(tsnap)} ms, encode ${Math.round(tenc)} ms, store ${Math.round(performance.now() - ts - tsnap - tenc)} ms)`);
+			if (vm !== k || stopped) return;
+			await snapcache.save({ ...meta, savedAt: Date.now(), bytes: bytes.byteLength, sha256: digest }, bytes);
+			hostLog(`[guest] saved the warm guest for the next start: ${mib(bytes.byteLength)} (snapshot ${Math.round(tsnap)} ms, encode + digest ${Math.round(tenc)} ms, store ${Math.round(performance.now() - ts - tsnap - tenc)} ms)`);
 		} catch (e) {
 			hostLog(`[guest] could not save the guest: ${(e as Error)?.message ?? e}`);
 		}
@@ -388,15 +475,20 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 			stopped = false;
 			t0 = performance.now();
 			const run = async () => {
-				try {
-					await boot(markdown);
-				} catch (e) {
-					if (!(e instanceof RestoreFailed) || stopped) throw e;
-					hostLog(`[guest] ${e.message}: booting fresh`);
-					await teardown();
-					await snapcache.drop();
-					vmId = newVmId();
-					await boot(latest);
+				let bust = "";
+				for (let attempt = 1; ; attempt++) {
+					try {
+						await boot(attempt === 1 ? markdown : latest, bust);
+						return;
+					} catch (e) {
+						const again = !stopped && attempt < 3 && (e instanceof RestoreFailed || (e instanceof ImageCorrupt && !bust));
+						if (!again) throw e;
+						hostLog(`[guest] ${(e as Error).message}: booting fresh${e instanceof ImageCorrupt ? ", past the HTTP cache" : ""}`);
+						await teardown();
+						await snapcache.drop();
+						if (e instanceof ImageCorrupt) bust = Date.now().toString(36);
+						vmId = newVmId();
+					}
 				}
 			};
 			starting = run().catch((e: unknown) => {

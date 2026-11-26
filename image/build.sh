@@ -4,9 +4,12 @@
 #   /node   Node.js (unofficial-builds linux-arm64-musl)
 #   /lib    libgcc_s and libstdc++ from Alpine (node's shared deps)
 #   /app    package.json + node_modules with @slidev/cli for linux/arm64/musl
-# The guest mounts it read-only at /opt/slidev (src/guest.ts).
+# The guest mounts it read-only at /opt/slidev (src/guest/index.ts), with
+# /app as the lower layer of its writable /work. A warm-up run bakes Vite's
+# optimized deps and Node's compile cache into /app (step 6).
 #
-#   image/build.sh            -> public/images/slidev.erofs
+#   image/build.sh            -> public/images/slidev.erofs, public/images/manifest.json
+#   SKIP_WARM=1 image/build.sh   (no warm-up run)
 #
 # Needs: node/npm, curl, tar, xz, a C toolchain + libzstd-dev/liblz4-dev/uuid-dev
 # (for erofs-utils 1.9.4, built once into image/.build/erofs-utils).
@@ -14,7 +17,8 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
 build="$here/.build"
-out="$root/public/images"
+out="${OUT:-$root/public/images}"   # OUT=dir: build elsewhere (e.g. to try it beside the served one)
+distro="$root/public/images/alpine.erofs"
 NODE_MAJOR="${NODE_MAJOR:-24}"
 ALPINE="${ALPINE:-v3.24}"
 EROFS_UTILS_VERSION=1.9.4
@@ -62,7 +66,30 @@ for a in "$apkdir"/*.apk; do tar xzf "$a" -C "$stage" usr/lib 2>/dev/null || tru
 mv "$stage"/usr/lib/* "$stage/lib/" && rm -rf "$stage/usr"
 cp -a "$app" "$stage/app"
 rm -rf "$stage/app/node_modules/.package-lock.json"
+pack() { rm -f "$2"; "$mkfs" --quiet -zzstd,level=15 -C131072 -Efragments --all-root -T0 -L slidev "$2" "$1"; }
+
+# 6. Warm-up (SKIP_WARM=1 leaves it out): boot the image in unkernel under Node,
+#    run Slidev on the editor's sample deck and crawl its page (image/warm.mjs),
+#    then bake what that run wrote into /app: Vite's optimized deps
+#    (node_modules/.vite) and Node's compile cache (.cache/node, the guest's
+#    NODE_COMPILE_CACHE). The first start in the browser then skips the
+#    dependency scan and bundling, and compiles less JavaScript.
+if [ "${SKIP_WARM:-}" != 1 ]; then
+	[ -f "$distro" ] || { echo "public/images/alpine.erofs is missing: pnpm assets" >&2; exit 1; }
+	echo "== warm-up run in unkernel" >&2
+	pack "$stage" "$build/slidev-cold.erofs"
+	rm -f "$build/warm.tar"
+	node --experimental-wasm-jspi "$here/warm.mjs" "$build/slidev-cold.erofs" "$distro" "$root/src/ui/sample.md" "$build/warm.tar"
+	tar -xf "$build/warm.tar" -C "$stage/app"
+	rm -f "$build/slidev-cold.erofs"
+fi
+
 echo "== mkfs.erofs" >&2
-rm -f "$out/slidev.erofs"
-"$mkfs" --quiet -zzstd,level=15 -C131072 -Efragments --all-root -T0 -L slidev "$out/slidev.erofs" "$stage"
-ls -la "$out/slidev.erofs" >&2
+pack "$stage" "$build/slidev.erofs.new"
+ls -la "$build/slidev.erofs.new" >&2
+
+# 7. In place at once (a renamed file: a server never sends half of one), then
+#    the manifest the guest checks the disk bytes against (size, MD5, SHA-256).
+[ "$out" = "$root/public/images" ] || cp -f "$distro" "$out/alpine.erofs"
+mv -f "$build/slidev.erofs.new" "$out/slidev.erofs"
+node "$here/manifest.mjs" "$out"

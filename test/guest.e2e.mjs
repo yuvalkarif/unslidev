@@ -11,7 +11,7 @@
 // Screenshots: test-results/guest-*.png. Timings are printed at the end.
 //
 //   node test/guest.e2e.mjs            (uses the dev server on :5173, or starts one)
-//   BASE=http://localhost:5173 CPUS=4 RESTORE=0 node test/guest.e2e.mjs
+//   BASE=http://localhost:5173 CPUS=4 RESTORE=0 QUERY=image=/images/warm/slidev.erofs node test/guest.e2e.mjs
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -58,6 +58,7 @@ async function run(ctx, label, query, extra = false) {
 	page.on("pageerror", (e) => say(`${label}: pageerror: ${e.message}`));
 	const params = new URLSearchParams(query);
 	if (process.env.CPUS) params.set("cpus", process.env.CPUS);
+	for (const [k, v] of new URLSearchParams(process.env.QUERY ?? "")) params.set(k, v); // e.g. QUERY="image=/images/warm/slidev.erofs"
 	await page.goto(`${BASE}/guest-test.html?${params}`);
 
 	await page.waitForFunction(() => ["ready", "error"].includes(window.guest?.status.phase), null, { timeout: 15 * 60_000, polling: 250 });
