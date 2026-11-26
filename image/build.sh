@@ -6,7 +6,7 @@
 #   /app    package.json + node_modules with @slidev/cli for linux/arm64/musl
 # The guest mounts it read-only at /opt/slidev (src/guest.ts).
 #
-#   image/build.sh            -> public/vm/slidev.erofs
+#   image/build.sh            -> public/images/slidev.erofs
 #
 # Needs: node/npm, curl, tar, xz, a C toolchain + libzstd-dev/liblz4-dev/uuid-dev
 # (for erofs-utils 1.9.4, built once into image/.build/erofs-utils).
@@ -14,7 +14,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
 build="$here/.build"
-out="$root/public/vm"
+out="$root/public/images"
 NODE_MAJOR="${NODE_MAJOR:-24}"
 ALPINE="${ALPINE:-v3.24}"
 EROFS_UTILS_VERSION=1.9.4
