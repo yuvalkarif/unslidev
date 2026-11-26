@@ -1,0 +1,12 @@
+{
+  "name": "unslidev-guest",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@slidev/cli": "53.1.0",
+    "@slidev/theme-default": "0.25.0"
+  },
+  "overrides": {
+    "electron-to-chromium": "1.5.480"
+  }
+}
