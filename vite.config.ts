@@ -13,7 +13,8 @@ export default defineConfig({
 	// Separate caches let several dev servers share one checkout.
 	cacheDir: process.env.VITE_CACHE_DIR ?? "node_modules/.vite",
 	optimizeDeps: { exclude: ["unkernel"] },
-	server: { headers: isolation, port: 5173 },
+	// UNSLIDEV_NO_HMR=1 (test/guest.e2e.mjs): edits in the shared checkout do not reload the page under test.
+	server: { headers: isolation, port: 5173, ...(process.env.UNSLIDEV_NO_HMR ? { hmr: false } : {}) },
 	preview: { headers: isolation },
 	build: { target: "es2023" },
 });

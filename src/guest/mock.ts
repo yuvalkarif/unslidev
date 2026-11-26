@@ -1,0 +1,177 @@
+// A fake SlidevGuest for UI development and tests (`?mock`). It walks through
+// the real phases in ~5 s, streams plausible logs, and serves a same-origin
+// blob: page per previewUrl() that renders the slides roughly and speaks the
+// same embed protocol as Slidev (postMessage {target:"slidev", type:"navigate"}
+// in, {target:"slidev", navState} out, plus window.__slidev__.nav).
+import type { GuestPhase, GuestStatus, SlidevGuest } from "./types.ts";
+
+declare global {
+	interface Window {
+		__mockWrites?: number;
+		__mockLastWrite?: string;
+	}
+}
+
+const CHANNEL = "unslidev-mock";
+
+const BOOT_LOG = [
+	"[    0.000000] Linux version 6.18.0-unkernel (wasm32) #1 SMP PREEMPT",
+	"[    0.000000] Command line: console=hvc0 root=/dev/vda ro quiet",
+	"[    0.000412] smp: Bringing up secondary CPUs ...",
+	"[    0.001983] smp: Brought up 1 node, 4 CPUs",
+	"[    0.012001] virtio_blk virtio0: [vda] 196608 512-byte logical blocks",
+	"[    0.019144] EXT4-fs (vda): mounted filesystem readonly",
+	"[    0.031337] Run /sbin/init as init process",
+	"OpenRC 0.55 is starting up Linux 6.18.0-unkernel (wasm32)",
+	" * Mounting /proc ... [ ok ]",
+	" * Mounting devtmpfs on /dev ... [ ok ]",
+];
+const MOUNT_LOG = [
+	"[    1.204711] erofs: (device vdb): mounted with root inode @ nid 36.",
+	" * Mounting slidev runtime on /opt/slidev ... [ ok ]",
+	"node v24.11.1",
+];
+const START_LOG = [
+	"$ slidev dev /work/slides.md --port 3030 --bind 0.0.0.0",
+	"",
+	"  ●■▲",
+	"  Slidev  v53.1.0",
+	"",
+	"  theme       @slidev/theme-default",
+	"  css engine  unocss",
+	"  entry       /work/slides.md",
+	"",
+	"  public slide show   > http://localhost:3030/",
+	"  presenter mode      > http://localhost:3030/presenter/",
+	"  slides overview     > http://localhost:3030/overview/",
+	"",
+];
+
+function mockPage(markdown: string, path: string): string {
+	const data = JSON.stringify({ markdown, path, channel: CHANNEL }).replace(/</g, "\\u003c");
+	return `<!doctype html><html><head><meta charset="utf-8"><title>Mock Slidev</title>
+<style>
+html,body{margin:0;height:100%;background:#121212;color:#181818;font:16px/1.5 ui-sans-serif,system-ui,sans-serif;overflow:hidden}
+#stage{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
+.slide{position:relative;width:min(100vw,calc(100vh*16/9));height:min(100vh,calc(100vw*9/16));background:#fff;box-sizing:border-box;padding:6% 7%;overflow:hidden;container-type:size}
+.slide h1{font-size:7cqh;margin:0 0 4cqh;line-height:1.1}
+.slide p,.slide li,.slide td,.slide th{font-size:3.6cqh}
+.slide pre{background:#f4f4f5;border-radius:1cqh;padding:2cqh 3cqh;font-size:3cqh;overflow:hidden}
+.slide table{border-collapse:collapse}.slide td,.slide th{border-bottom:1px solid #ddd;padding:.6cqh 2cqh;text-align:left}
+.badge{position:absolute;right:2cqh;bottom:1.5cqh;font:600 2.4cqh ui-monospace,monospace;color:#888;letter-spacing:.05em}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;padding:24px;overflow:auto;position:absolute;inset:0;align-content:start}
+.grid .slide{width:100%;height:auto;aspect-ratio:16/9;cursor:pointer}
+.presenter{position:absolute;inset:0;display:grid;grid-template-columns:2fr 1fr;gap:16px;padding:16px;color:#ddd}
+.presenter .slide{width:100%;height:auto;aspect-ratio:16/9}
+</style></head><body><div id="stage"></div><script>
+const D=${data};
+let md=D.markdown, cur=1;
+const esc=s=>s.replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+function split(src){const L=src.split(/\\r?\\n/),out=[];let buf=[],i=0;
+ const push=()=>{out.push(buf);buf=[]};
+ for(;i<L.length;i++){const l=L[i];
+  if(l.startsWith("---")){if(buf.length||out.length)push();if(l[3]!=="-"&&L[i+1]&&L[i+1].trim()){for(i++;i<L.length&&L[i].trimEnd()!=="---";i++){}}continue}
+  if(/^\\s*\`{3,}/.test(l)){buf.push(l);for(i++;i<L.length;i++){buf.push(L[i]);if(/^\\s*\`{3,}/.test(L[i]))break}continue}
+  buf.push(l)}
+ push();return out.filter((s,k)=>k>0||s.some(x=>x.trim()))}
+function render(lines){let h="",inCode=false,list=false,table=false;
+ const close=()=>{if(list){h+="</ul>";list=false}if(table){h+="</table>";table=false}};
+ for(const raw of lines){const l=raw.replace(/<[^>]*>/g,"");
+  if(/^\\s*\`{3,}/.test(raw)){if(inCode){h+="</pre>";inCode=false}else{close();h+="<pre>";inCode=true}continue}
+  if(inCode){h+=esc(raw)+"\\n";continue}
+  let m;
+  if((m=/^#{1,6}\\s+(.*)/.exec(l))){close();h+="<h1>"+esc(m[1])+"</h1>";continue}
+  if((m=/^\\s*[-*]\\s+(.*)/.exec(l))){if(!list){close();h+="<ul>";list=true}h+="<li>"+esc(m[1].replace(/[*\`]/g,""))+"</li>";continue}
+  if(/^\\|/.test(l)){if(/^\\|[\\s:|-]+\\|$/.test(l))continue;if(!table){close();h+="<table>";table=true}h+="<tr>"+l.split("|").slice(1,-1).map(c=>"<td>"+esc(c.trim().replace(/\`/g,""))+"</td>").join("")+"</tr>";continue}
+  if(/^::\\w+::$/.test(l.trim())||!l.trim()){close();continue}
+  close();h+="<p>"+esc(l.replace(/[*\`]/g,""))+"</p>"}
+ close();return h}
+const slides=()=>split(md);
+function slideHtml(i,total){return '<div class="slide" data-no="'+(i+1)+'">'+render(slides()[i]||[])+'<div class="badge">MOCK '+(i+1)+' / '+total+'</div></div>'}
+function view(){const S=slides(),n=S.length,p=D.path.split("?")[0];const st=document.getElementById("stage");
+ cur=Math.max(1,Math.min(cur,n||1));
+ if(p.startsWith("/overview")){st.innerHTML='<div class="grid">'+S.map((_,i)=>slideHtml(i,n)).join("")+'</div>';return}
+ if(p.startsWith("/presenter")){st.innerHTML='<div class="presenter">'+slideHtml(cur-1,n)+'<div>'+(cur<n?slideHtml(cur,n):"")+'<p>Presenter (mock) &middot; slide '+cur+'</p></div></div>';return}
+ st.innerHTML=slideHtml(cur-1,n)}
+function state(){parent!==window&&parent.postMessage({target:"slidev",clientId:"mock",navState:{no:cur,clicks:0,hasNext:cur<slides().length,hasPrev:cur>1}},"*")}
+function go(no){cur=+no||1;view();state()}
+const m0=/^\\/(?:presenter\\/)?(\\d+)/.exec(D.path);if(m0)cur=+m0[1];
+window.__slidev__={nav:{go,next:()=>go(cur+1),prev:()=>go(cur-1),get currentSlideNo(){return cur},get total(){return slides().length}}};
+addEventListener("message",e=>{const d=e.data;if(d&&d.target==="slidev"&&d.type==="navigate"){if(d.no)go(d.no);else if(d.operation==="next")go(cur+1);else if(d.operation==="prev")go(cur-1)}});
+addEventListener("keydown",e=>{if(e.key==="ArrowRight"||e.key===" ")go(cur+1);if(e.key==="ArrowLeft")go(cur-1)});
+new BroadcastChannel(D.channel).onmessage=e=>{if(e.data&&e.data.type==="slides"){md=e.data.markdown;view();state()}};
+view();state();
+</script></body></html>`;
+}
+
+export function createMockGuest(): SlidevGuest {
+	const statusSubs = new Set<(s: GuestStatus) => void>();
+	const logSubs = new Set<(t: string) => void>();
+	const channel = new BroadcastChannel(CHANNEL);
+	let markdown = "";
+	let t0 = 0;
+	let status: GuestStatus = { phase: "idle", message: "Not started", elapsedMs: 0 };
+	let timers: ReturnType<typeof setTimeout>[] = [];
+	window.__mockWrites = 0;
+
+	const set = (phase: GuestPhase, message: string, progress?: number) => {
+		status = { phase, message, progress, elapsedMs: t0 ? Math.round(performance.now() - t0) : 0 };
+		for (const cb of statusSubs) cb(status);
+	};
+	const log = (text: string) => {
+		for (const cb of logSubs) cb(text);
+	};
+	const at = (ms: number, fn: () => void) => timers.push(setTimeout(fn, ms));
+
+	return {
+		get status() {
+			return status;
+		},
+		onStatus(cb) {
+			statusSubs.add(cb);
+			return () => statusSubs.delete(cb);
+		},
+		onLog(cb) {
+			logSubs.add(cb);
+			return () => logSubs.delete(cb);
+		},
+		start(md) {
+			markdown = md;
+			t0 = performance.now();
+			return new Promise<void>((resolve) => {
+				set("checking", "Checking browser support");
+				at(300, () => set("booting", "Downloading kernel", 0));
+				for (let i = 1; i <= 5; i++) at(300 + i * 160, () => set("booting", "Downloading kernel", i / 5));
+				BOOT_LOG.forEach((l, i) => at(1200 + i * 70, () => log(l + "\n")));
+				at(1200, () => set("booting", "Booting Linux"));
+				at(2000, () => set("mounting", "Mounting Slidev runtime image"));
+				MOUNT_LOG.forEach((l, i) => at(2100 + i * 200, () => log(l + "\n")));
+				at(2800, () => set("starting", "Starting slidev dev server"));
+				START_LOG.forEach((l, i) => at(3000 + i * 120, () => log(l + "\n")));
+				at(4800, () => {
+					set("ready", "Slidev dev server is ready");
+					resolve();
+				});
+			});
+		},
+		async writeSlides(md) {
+			markdown = md;
+			window.__mockWrites = (window.__mockWrites ?? 0) + 1;
+			window.__mockLastWrite = md;
+			await new Promise((r) => setTimeout(r, 60));
+			log(`[vite] (client) hmr update /slides.md (x${window.__mockWrites})\n`);
+			channel.postMessage({ type: "slides", markdown: md });
+		},
+		previewUrl(path = "/") {
+			return URL.createObjectURL(new Blob([mockPage(markdown, path)], { type: "text/html" }));
+		},
+		async exec(cmd) {
+			return { stdout: `mock: ${cmd}\n`, stderr: "", exitCode: 0 };
+		},
+		async stop() {
+			timers.forEach(clearTimeout);
+			timers = [];
+			set("idle", "Stopped");
+		},
+	};
+}
