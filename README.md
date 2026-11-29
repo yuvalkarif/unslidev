@@ -66,7 +66,7 @@ Measured in headless Chrome 151 on an 8-core Linux machine:
 
 | | Slidev ready | First slide rendered |
 |---|---|---|
-| First visit, fresh boot | about 50 s | about 140 s |
+| First visit, fresh boot | about 35 s | about 130 s |
 | Later visits, snapshot restore | about 5 s | about 10 s |
 
 After that, an edit reaches the preview by HMR in 1 to 5 s.
