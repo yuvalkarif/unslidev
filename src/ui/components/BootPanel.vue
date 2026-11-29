@@ -58,8 +58,7 @@ watch(
 		<div class="card">
 			<template v-if="unsupported.length">
 				<div class="head">
-					<span class="badge err"><Icon name="shield" :size="18" /></span>
-					<div>
+					<div class="head-text">
 						<h2>This browser can't run the VM</h2>
 						<p class="lead">
 							unslidev boots a Linux kernel compiled to WebAssembly right in this tab, which needs a few recent browser features. You can still edit and
@@ -68,14 +67,13 @@ watch(
 					</div>
 				</div>
 				<ul class="problems">
-					<li v-for="p in unsupported" :key="p"><Icon name="x" :size="14" />{{ p }}</li>
+					<li v-for="p in unsupported" :key="p"><Icon name="x" /><span>{{ p }}</span></li>
 				</ul>
 				<p class="hint">Try a current desktop Chrome or Edge.</p>
 			</template>
 
 			<template v-else>
 				<div class="head">
-					<span class="badge" :class="{ err: failed }"><Icon :name="failed ? 'alert' : 'cpu'" :size="18" /></span>
 					<div class="head-text">
 						<h2 v-if="failed">The VM didn't start</h2>
 						<h2 v-else>Booting Slidev in a Linux VM in your browser</h2>
@@ -91,8 +89,9 @@ watch(
 				<ol class="steps">
 					<li v-for="s in steps" :key="s.phase" :class="s.state">
 						<span class="mark">
-							<Icon v-if="s.state === 'done'" name="check" :size="13" />
-							<Icon v-else-if="s.state === 'failed'" name="x" :size="13" />
+							<Icon v-if="s.state === 'done'" name="check" />
+							<Icon v-else-if="s.state === 'failed'" name="x" />
+							<span v-else-if="s.state === 'todo'" class="ring" />
 							<span v-else-if="s.state === 'active'" class="spinner" />
 						</span>
 						<div class="step-text">
@@ -101,7 +100,7 @@ watch(
 								{{ s.state === "active" && status.message ? status.message : s.detail }}
 							</div>
 							<div v-if="s.state === 'active' && status.progress !== undefined" class="step-progress">
-								<span :style="{ width: `${Math.round(status.progress * 100)}%` }" />
+								<span :style="{ transform: `scaleX(${status.progress})` }" />
 							</div>
 						</div>
 						<span class="took">{{ s.took }}</span>
@@ -109,12 +108,12 @@ watch(
 				</ol>
 
 				<div class="log" ref="logEl" aria-label="Guest log">
-					<div v-if="!tail.length" class="log-empty">Waiting for the guest console…</div>
+					<div v-if="!tail.length" class="log-empty">Waiting for kernel output</div>
 					<div v-for="(l, i) in tail" :key="logLines.length - tail.length + i" class="log-line" :class="{ note: l.startsWith('⁣') }">{{ l.replace("⁣", "") || " " }}</div>
 				</div>
 
 				<div v-if="failed" class="foot">
-					<Button class="btn" data-variant="solid" @click="$emit('retry')"><Icon name="reset" :size="14" />Try again</Button>
+					<Button class="btn" data-variant="solid" @click="$emit('retry')"><Icon name="reset" />Try again</Button>
 					<span class="hint">The full log is in the guest console below.</span>
 				</div>
 			</template>
@@ -129,74 +128,69 @@ watch(
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	padding: 24px;
+	padding: 32px;
 	overflow: auto;
 }
 .card {
-	width: min(620px, 100%);
+	width: min(640px, 100%);
 	max-height: 100%;
 	display: flex;
 	flex-direction: column;
-	gap: 18px;
-	padding: 22px 22px 18px;
+	gap: 24px;
+	padding: 24px;
 	background: var(--bg-1);
 	border: 1px solid var(--border);
-	border-radius: 12px;
-	box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.6);
+	border-radius: 16px;
+	box-shadow: var(--shadow-float);
 	min-height: 0;
+	animation: enter 0.4s var(--ease) both;
+}
+@keyframes enter {
+	from {
+		opacity: 0;
+		transform: translateY(8px);
+	}
 }
 .head {
 	display: flex;
-	gap: 14px;
+	gap: 24px;
 	align-items: flex-start;
 }
 .head-text {
 	flex: 1;
 	min-width: 0;
 }
-.badge {
-	display: grid;
-	place-items: center;
-	width: 36px;
-	height: 36px;
-	border-radius: 9px;
-	flex: none;
-	color: var(--accent);
-	background: var(--accent-soft);
-}
-.badge.err {
-	color: var(--err);
-	background: color-mix(in srgb, var(--err) 14%, transparent);
-}
 h2 {
-	margin: 0 0 4px;
-	font-size: 15px;
-	font-weight: 650;
+	margin: 0 0 8px;
+	font-size: 16px;
+	line-height: 24px;
+	font-weight: 500;
 	color: var(--fg-strong);
-	letter-spacing: -0.005em;
 }
 .lead {
 	margin: 0;
-	color: var(--fg-muted);
+	max-width: 56ch;
+	color: var(--fg);
 	font-size: 13px;
-	line-height: 1.55;
+	line-height: 20px;
 }
 .error-text {
-	color: color-mix(in srgb, var(--err) 75%, var(--fg));
+	color: color-mix(in srgb, var(--err) 75%, var(--fg-strong));
 	font-family: var(--font-mono);
 	font-size: 12px;
 	word-break: break-word;
 }
 .clock {
-	font: 600 22px/36px var(--font-mono);
+	font: 400 28px/24px var(--font-mono);
 	color: var(--fg-strong);
 	font-variant-numeric: tabular-nums;
 	flex: none;
 }
 
+/* The timeline: a mark column, the step, and its time in a right-aligned mono column. */
 .steps {
 	list-style: none;
-	margin: 0;
+	margin: 0 -8px;
 	padding: 0;
 	display: flex;
 	flex-direction: column;
@@ -206,39 +200,38 @@ h2 {
 	display: flex;
 	align-items: flex-start;
 	gap: 12px;
-	padding: 7px 8px;
-	border-radius: 7px;
+	padding: 8px;
+	border-radius: 8px;
+	transition: background-color var(--fast) var(--ease);
 }
 .steps li.active {
 	background: var(--bg-2);
 }
 .mark {
-	width: 20px;
+	width: 16px;
 	height: 20px;
-	border-radius: 50%;
 	display: grid;
 	place-items: center;
 	flex: none;
-	border: 1.5px solid var(--border-strong);
-	color: var(--bg-0);
-	margin-top: 1px;
 }
 .done .mark {
-	background: var(--ok);
-	border-color: var(--ok);
+	color: var(--ok);
 }
 .failed .mark {
-	background: var(--err);
-	border-color: var(--err);
+	color: var(--err);
 }
-.active .mark {
-	border-color: transparent;
+.ring {
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
+	border: 1.5px solid var(--fg-muted);
+	opacity: 0.6;
 }
 .spinner {
-	width: 18px;
-	height: 18px;
+	width: 14px;
+	height: 14px;
 	border-radius: 50%;
-	border: 2px solid var(--accent-soft);
+	border: 1.5px solid var(--accent-soft);
 	border-top-color: var(--accent);
 	animation: spin 0.8s linear infinite;
 }
@@ -252,39 +245,40 @@ h2 {
 	min-width: 0;
 }
 .step-title {
-	font-size: 13px;
-	font-weight: 550;
-	color: var(--fg);
+	color: var(--fg-strong);
+}
+.active .step-title {
+	font-weight: 500;
 }
 .todo .step-title {
-	color: var(--fg-muted);
+	color: var(--fg);
 }
 .step-detail {
 	font-size: 12px;
+	line-height: 16px;
 	color: var(--fg-muted);
-	margin-top: 1px;
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-.todo .step-detail {
-	opacity: 0.7;
-}
 .step-progress {
-	height: 3px;
-	border-radius: 2px;
-	background: var(--bg-3);
-	margin-top: 6px;
+	height: 2px;
+	border-radius: 1px;
+	background: var(--bg-4);
+	margin-top: 8px;
 	overflow: hidden;
 }
 .step-progress span {
 	display: block;
 	height: 100%;
 	background: var(--accent);
-	transition: width 0.3s ease;
+	transform-origin: left;
+	transition: transform 0.3s var(--ease);
 }
 .took {
-	font: 11.5px/20px var(--font-mono);
+	min-width: 48px;
+	text-align: end;
+	font: 400 12px/20px var(--font-mono);
 	color: var(--fg-muted);
 	font-variant-numeric: tabular-nums;
 	flex: none;
@@ -294,22 +288,25 @@ h2 {
 	background: var(--bg-0);
 	border: 1px solid var(--border);
 	border-radius: 8px;
-	padding: 8px 10px;
+	padding: 8px 12px;
 	height: 148px;
 	flex: none;
 	overflow: auto;
-	font: 11.5px/1.55 var(--font-mono);
+	font: 400 12px/20px var(--font-mono);
 	color: var(--fg-muted);
 }
 .log-line {
 	white-space: pre-wrap;
-	word-break: break-all;
+	overflow-wrap: anywhere;
+}
+.log-line:last-child {
+	color: var(--fg);
 }
 .log-line.note {
-	color: var(--accent);
+	color: var(--fg-strong);
 }
 .log-empty {
-	opacity: 0.6;
+	opacity: 0.7;
 }
 .foot {
 	display: flex;
@@ -333,48 +330,41 @@ h2 {
 	display: flex;
 	gap: 8px;
 	align-items: flex-start;
-	font-size: 13px;
-	color: var(--fg);
+	color: var(--fg-strong);
 }
 .problems li :deep(.icon) {
 	color: var(--err);
-	margin-top: 3px;
+	margin-top: 2px;
 }
 code {
 	font-family: var(--font-mono);
-	font-size: 0.92em;
-	color: var(--fg);
+	font-size: 12px;
+	color: var(--fg-strong);
 }
 
 @media (max-width: 760px) {
 	.boot {
-		padding: 10px;
+		padding: 12px;
 		align-items: flex-start;
 	}
 	.card {
-		padding: 14px;
+		padding: 16px;
 		gap: 12px;
 		max-height: none;
+		border-radius: 12px;
 	}
-	.lead {
-		display: none;
-	}
+	.lead,
 	.step-detail {
 		display: none;
 	}
 	.steps li {
-		padding: 4px 6px;
+		padding: 4px 8px;
 	}
 	.log {
-		height: 90px;
+		height: 88px;
 	}
 	.clock {
-		font-size: 17px;
-		line-height: 24px;
-	}
-	.badge {
-		width: 28px;
-		height: 28px;
+		font-size: 20px;
 	}
 }
 </style>

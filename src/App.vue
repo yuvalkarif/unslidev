@@ -19,8 +19,9 @@ import TopBar from "./ui/components/TopBar.vue";
 import { useGuestSession, type SyncState } from "./ui/composables/useGuestSession.ts";
 import { useToast } from "./ui/composables/useToast.ts";
 import { PHASE_LABEL } from "./ui/phases.ts";
+import { setTheme, THEME_CHOICES, themeChoice } from "./ui/themes.ts";
 import sample from "./ui/sample.md?raw";
-import { parseSlides, slideAtLine, type SlideInfo } from "./ui/slides.ts";
+import { parseSlides, slideAtLine, slideNo, type SlideInfo } from "./ui/slides.ts";
 
 const mock = new URLSearchParams(location.search).has("mock");
 const STORE_KEY = "unslidev:slides.md";
@@ -153,6 +154,7 @@ async function save() {
 }
 
 function run(action: string) {
+	if (action.startsWith("theme:")) return setTheme(action.slice(6));
 	switch (action) {
 		case "present":
 			return openGuest("/");
@@ -227,6 +229,13 @@ const paletteActions = computed<PaletteAction[]>(() => [
 	{ value: "console", label: consoleOpen.value ? "Hide guest console" : "Show guest console", icon: "panelBottom", group: "View", shortcut: SHORTCUTS.console, keywords: ["terminal", "log", "shell"] },
 	{ value: "reload", label: "Reload preview", icon: "reset", group: "View", disabled: !ready.value },
 	{ value: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard", group: "View", keywords: ["help", "keys"] },
+	...THEME_CHOICES.map<PaletteAction>((t) => ({
+		value: `theme:${t.id}`,
+		label: t.id === "system" ? "Theme: match the system" : `Theme: ${t.label.toLowerCase()}`,
+		icon: t.id === themeChoice.value ? "check" : "contrast",
+		group: "Theme",
+		keywords: ["appearance", "color", "mode", t.id === "system" ? "auto" : ""],
+	})),
 ]);
 
 const shortcutGroups = [
@@ -312,10 +321,10 @@ onMounted(() => {
 		>
 			<ResizablePanel id="workspace-main" :min-size="30">
 				<Resizable class="main" aria-label="Outline, editor and preview" auto-save-id="unslidev:layout-h" :controller="horizontal" @layout-change="syncPanels">
-					<ResizablePanel id="outline" class="pane outline-pane" default-size="232px" min-size="180px" max-size="380px" collapsible>
+					<ResizablePanel id="outline" class="pane outline-pane" default-size="256px" min-size="200px" max-size="380px" collapsible>
 						<header class="pane-head">
 							<span class="pane-title">Slides</span>
-							<span class="badge">{{ total }}</span>
+							<span class="count">{{ total }}</span>
 							<span class="spacer" />
 							<IconButton icon="sidebar" label="Hide slide outline" :shortcut="SHORTCUTS.outline" small @click="setOutline(false)" />
 						</header>
@@ -332,10 +341,10 @@ onMounted(() => {
 								small
 								@click="setOutline(true)"
 							/>
-							<div class="tab"><Icon name="file" :size="13" /><span>slides.md</span></div>
+							<div class="tab"><Icon name="file" /><span>slides.md</span></div>
 							<span class="crumb" data-testid="editing-crumb">
-								<Icon name="chevronRight" :size="12" />
-								<span class="crumb-no">{{ editingNo }}</span>
+								<Icon name="chevronRight" />
+								<span class="slide-no">{{ slideNo(editingNo) }}</span>
 								<span class="crumb-title">{{ numbered.find((s) => s.no === editingNo)?.title || "Untitled" }}</span>
 							</span>
 						</header>
@@ -353,7 +362,7 @@ onMounted(() => {
 						<header class="pane-head">
 							<div class="nav">
 								<IconButton icon="chevronLeft" label="Previous slide" :shortcut="SHORTCUTS.prev" small :disabled="currentNo <= 1" @click="goTo(currentNo - 1)" />
-								<span class="counter" data-testid="slide-counter">{{ currentNo }} / {{ total }}</span>
+								<span class="counter" data-testid="slide-counter">{{ slideNo(currentNo) }} / {{ slideNo(total) }}</span>
 								<IconButton icon="chevronRight" label="Next slide" :shortcut="SHORTCUTS.next" small :disabled="currentNo >= total" @click="goTo(currentNo + 1)" />
 							</div>
 							<span class="slide-title">{{ currentSlide?.title }}</span>
@@ -421,9 +430,9 @@ onMounted(() => {
 
 		<ToastRegion side="bottom" align="end" class="toasts">
 			<Toast>
-				<Icon data-show="success" name="circleCheck" :size="16" />
-				<Icon data-show="info" name="info" :size="16" />
-				<Icon data-show="error" name="alert" :size="16" />
+				<Icon data-show="success" name="circleCheck" />
+				<Icon data-show="info" name="info" />
+				<Icon data-show="error" name="alert" />
 				<div class="toast-text">
 					<ToastTitle />
 					<ToastDescription />
@@ -479,10 +488,10 @@ onMounted(() => {
 
 .handle {
 	background: var(--border);
-	transition: background 0.12s;
+	transition: background-color var(--fast) var(--ease);
 }
 .handle:is(:hover, [data-hovering], [data-dragging], :focus-visible) {
-	background: var(--accent);
+	background: var(--fg-muted);
 }
 .handle:focus-visible {
 	outline: none;
@@ -497,56 +506,56 @@ onMounted(() => {
 	align-items: center;
 	gap: 8px;
 	height: var(--pane-head-h);
-	padding: 0 6px 0 10px;
+	padding: 0 8px 0 16px;
 	border-bottom: 1px solid var(--border);
 	background: var(--bg-1);
 	flex: none;
 	min-width: 0;
 	white-space: nowrap;
 }
-.pane-title {
-	font-size: 11px;
-	font-weight: 600;
-	letter-spacing: 0.06em;
-	text-transform: uppercase;
-	color: var(--fg-muted);
+.editor-pane .pane-head {
+	padding-inline-start: 8px;
 }
-.badge {
-	font: 600 10.5px/16px var(--font-mono);
-	padding: 0 6px;
-	border-radius: 999px;
-	color: var(--fg);
-	background: var(--bg-3);
+.preview-pane .pane-head {
+	padding-inline-start: 8px;
+}
+.pane-title {
+	font-weight: 500;
+	color: var(--fg-strong);
+}
+.count {
+	font: 400 12px/16px var(--font-mono);
+	color: var(--fg-muted);
+	font-variant-numeric: tabular-nums;
 }
 .tab {
 	display: flex;
 	align-items: center;
-	gap: 6px;
-	height: 24px;
-	padding: 0 9px 0 7px;
+	gap: 8px;
+	height: 28px;
+	padding: 0 12px 0 8px;
 	border-radius: 6px;
 	background: var(--bg-3);
-	font: 12px var(--font-mono);
+	font: 400 12px var(--font-mono);
 	color: var(--fg-strong);
 	flex: none;
 }
 .tab :deep(.icon) {
-	color: var(--accent);
+	color: var(--fg-muted);
 }
 .crumb {
 	display: flex;
 	align-items: center;
-	gap: 6px;
+	gap: 8px;
 	min-width: 0;
-	color: var(--fg-muted);
-	font-size: 12px;
-}
-.crumb-no {
-	font: 600 10.5px/16px var(--font-mono);
-	padding: 0 5px;
-	border-radius: 4px;
-	background: var(--bg-3);
 	color: var(--fg);
+}
+.crumb :deep(.icon) {
+	color: var(--fg-muted);
+	opacity: 0.6;
+}
+.crumb .slide-no {
+	min-width: 0;
 }
 .crumb-title {
 	overflow: hidden;
@@ -558,50 +567,47 @@ onMounted(() => {
 .nav {
 	display: flex;
 	align-items: center;
-	gap: 2px;
+	gap: 4px;
 }
 .counter {
-	font: 12px var(--font-mono);
-	color: var(--fg);
-	min-width: 48px;
+	font: 400 12px var(--font-mono);
+	color: var(--fg-strong);
+	min-width: 56px;
 	text-align: center;
 	font-variant-numeric: tabular-nums;
 }
 .slide-title {
-	color: var(--fg-muted);
-	font-size: 12.5px;
+	color: var(--fg);
 	overflow: hidden;
 	text-overflow: ellipsis;
 	min-width: 0;
 }
 
+/* The stage: the darkest surface in the room, so the slide is the lit thing. */
 .stage-wrap {
 	flex: 1;
 	min-height: 0;
 	position: relative;
-	padding: 24px;
+	padding: 32px;
 	container-type: size;
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	background-color: var(--bg-0);
-	background-image: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.05) 1px, transparent 0);
-	background-size: 20px 20px;
+	background: var(--bg-0);
 }
 .stage {
 	position: relative;
-	width: min(100cqw - 48px, (100cqh - 48px) * 16 / 9);
+	width: min(100cqw - 64px, (100cqh - 64px) * 16 / 9);
 	aspect-ratio: 16 / 9;
-	border-radius: 10px;
+	border-radius: 6px;
 	overflow: hidden;
-	background: #121212;
+	background: var(--slide-bg);
 	box-shadow:
-		0 0 0 1px var(--border-strong),
-		0 30px 70px -24px rgba(0, 0, 0, 0.8);
+		0 0 0 1px var(--border),
+		var(--shadow-float);
 }
 .stage-wrap.booting {
 	padding: 0;
-	background-image: none;
 }
 .stage-wrap.booting .stage {
 	width: 100%;
@@ -614,10 +620,10 @@ onMounted(() => {
 }
 
 .toasts {
-	margin-bottom: calc(var(--statusbar-h) + 10px);
+	margin-bottom: calc(var(--statusbar-h) + 12px);
 }
 .toasts :deep([data-slot="toast"]) {
-	padding: 10px 8px 10px 12px;
+	padding: 12px 8px 12px 16px;
 	flex-wrap: nowrap;
 }
 .toast-text {
@@ -637,10 +643,6 @@ onMounted(() => {
 }
 
 @media (max-width: 760px) {
-	.app {
-		--topbar-h: 46px;
-		--pane-head-h: 36px;
-	}
 	/* Resizable writes the row direction inline; phones stack preview over editor instead. */
 	.main {
 		flex-direction: column !important;
@@ -663,7 +665,7 @@ onMounted(() => {
 	.stage-wrap {
 		flex: none;
 		height: auto;
-		padding: 10px;
+		padding: 12px;
 		container-type: inline-size;
 	}
 	.stage {

@@ -95,7 +95,7 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 		assert(last_write.includes("# Added by the e2e test"), "writeSlides got the latest markdown");
 		await page.waitForFunction(() => document.querySelector('[data-testid="sync-state"]')?.textContent?.includes("Synced"), null, { timeout: 3000 });
 		// Moving the cursor into the new slide navigates the preview to it.
-		await page.waitForFunction(() => document.querySelector('[data-testid="slide-counter"]')?.textContent?.startsWith("7 /"), null, { timeout: 3000 });
+		await page.waitForFunction(() => document.querySelector('[data-testid="slide-counter"]')?.textContent?.startsWith("07 /"), null, { timeout: 3000 });
 		const text = await previewText(page);
 		assert(text.includes("Added by the e2e test"), `preview follows cursor; got: ${text.slice(0, 80)}`);
 	});
@@ -111,7 +111,7 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 
 	await check("clicking an outline item changes the previewed slide", async () => {
 		await page.locator('[data-testid="outline"] .item[data-no="3"]').click();
-		await page.waitForFunction(() => document.querySelector('[data-testid="slide-counter"]')?.textContent?.startsWith("3 /"));
+		await page.waitForFunction(() => document.querySelector('[data-testid="slide-counter"]')?.textContent?.startsWith("03 /"));
 		await page.waitForFunction(
 			() => document.querySelector('[data-testid="preview-frame"]')?.contentDocument?.querySelector(".slide")?.textContent?.includes("Two columns"),
 			null,
@@ -130,7 +130,7 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 			document.querySelector('[data-testid="preview-frame"]').contentWindow.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" })),
 		);
 		await page
-			.waitForFunction(() => document.querySelector('[data-testid="slide-counter"]')?.textContent?.startsWith("4 /"), null, { timeout: 3000 })
+			.waitForFunction(() => document.querySelector('[data-testid="slide-counter"]')?.textContent?.startsWith("04 /"), null, { timeout: 3000 })
 			.catch(async (e) => {
 				const state = await page.evaluate(() => ({
 					counter: document.querySelector('[data-testid="slide-counter"]')?.textContent,
@@ -148,14 +148,14 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 		await page.keyboard.type("code with line");
 		await page.keyboard.press("Enter");
 		await palette.waitFor({ state: "detached" });
-		await page.waitForFunction(() => document.querySelector('[data-testid="slide-counter"]')?.textContent?.startsWith("4 /"), null, { timeout: 3000 });
+		await page.waitForFunction(() => document.querySelector('[data-testid="slide-counter"]')?.textContent?.startsWith("04 /"), null, { timeout: 3000 });
 	});
 
 	await check("command palette runs actions and closes", async () => {
 		await page.getByTestId("palette-trigger").click();
 		await page.keyboard.type("first slide");
 		await page.keyboard.press("Enter");
-		await page.waitForFunction(() => document.querySelector('[data-testid="slide-counter"]')?.textContent?.startsWith("1 /"), null, { timeout: 3000 });
+		await page.waitForFunction(() => document.querySelector('[data-testid="slide-counter"]')?.textContent?.startsWith("01 /"), null, { timeout: 3000 });
 	});
 
 	await check("Alt+PageDown / Alt+PageUp step through slides from the editor", async () => {

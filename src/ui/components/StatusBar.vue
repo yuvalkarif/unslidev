@@ -3,6 +3,7 @@ import { Button } from "@ui-sdk/vue/button";
 import { Toggle } from "@ui-sdk/vue/toggle";
 import { useShortcutHint } from "@ui-sdk/vue/shortcuts";
 import type { SyncState } from "../composables/useGuestSession.ts";
+import { slideNo } from "../slides.ts";
 import Icon from "./Icon.vue";
 
 defineProps<{
@@ -27,7 +28,7 @@ const { text: paletteKeys } = useShortcutHint("mod+k");
 <template>
 	<footer class="statusbar">
 		<Toggle v-model:pressed="consoleOpen" class="seg vm" :class="`tone-${tone}`" aria-label="Guest console" data-testid="console-toggle">
-			<Icon name="terminal" :size="12" />
+			<span class="vm-dot" />
 			<span>VM {{ phase }}</span>
 			<span class="count">{{ logCount }}</span>
 		</Toggle>
@@ -37,15 +38,15 @@ const { text: paletteKeys } = useShortcutHint("mod+k");
 		</span>
 		<span class="spacer" />
 		<span class="seg hide-sm" data-testid="cursor-pos">Ln {{ line }}, Col {{ col }}</span>
-		<span class="seg">Slide {{ current }}/{{ total }}</span>
+		<span class="seg">Slide {{ slideNo(current) }} of {{ slideNo(total) }}</span>
 		<span v-if="layout" class="seg hide-sm">{{ layout }}</span>
 		<span class="seg hide-sm">{{ chars.toLocaleString() }} chars</span>
 		<span class="seg hide-sm">Markdown · Slidev</span>
 		<Button class="seg action hide-sm" @click="emit('palette')">
-			<Icon name="command" :size="11" />Commands <kbd aria-hidden="true">{{ paletteKeys }}</kbd>
+			Commands <kbd aria-hidden="true">{{ paletteKeys }}</kbd>
 		</Button>
 		<Button class="seg action" aria-label="Keyboard shortcuts" @click="emit('shortcuts')">
-			<Icon name="keyboard" :size="13" />
+			<Icon name="keyboard" />
 		</Button>
 	</footer>
 </template>
@@ -58,7 +59,8 @@ const { text: paletteKeys } = useShortcutHint("mod+k");
 	padding: 0 4px;
 	background: var(--bg-1);
 	border-top: 1px solid var(--border);
-	font-size: 11.5px;
+	font-size: 12px;
+	line-height: 16px;
 	color: var(--fg-muted);
 	white-space: nowrap;
 	flex: none;
@@ -67,7 +69,7 @@ const { text: paletteKeys } = useShortcutHint("mod+k");
 .seg {
 	display: inline-flex;
 	align-items: center;
-	gap: 6px;
+	gap: 8px;
 	height: auto;
 	padding: 0 8px;
 	border: 0;
@@ -75,46 +77,55 @@ const { text: paletteKeys } = useShortcutHint("mod+k");
 	background: transparent;
 	color: inherit;
 	font-size: inherit;
-	font-weight: 450;
+	font-weight: 400;
 	font-variant-numeric: tabular-nums;
 }
 button.seg {
 	cursor: pointer;
+	transition:
+		background-color var(--fast) var(--ease),
+		color var(--fast) var(--ease);
 }
 button.seg:hover {
 	background: var(--bg-3);
 	color: var(--fg-strong);
+}
+.vm {
+	color: var(--fg);
 }
 .vm[data-pressed] {
 	background: var(--bg-3);
 	color: var(--fg-strong);
 }
 .vm .count {
-	font: 10px/14px var(--font-mono);
-	padding: 0 5px;
-	border-radius: 999px;
-	background: var(--bg-3);
+	font-family: var(--font-mono);
+	color: var(--fg-muted);
 }
-.tone-ready :deep(.icon) {
-	color: var(--ok);
-}
-.tone-busy :deep(.icon) {
-	color: var(--accent);
-}
-.tone-error {
-	color: var(--err);
-}
+.vm-dot,
 .sync-dot {
 	width: 6px;
 	height: 6px;
 	border-radius: 50%;
-	background: var(--ok);
 	flex: none;
+	background: var(--fg-muted);
 }
-.sync-pending .sync-dot,
+.tone-ready .vm-dot {
+	background: var(--ok);
+}
+.tone-busy .vm-dot {
+	background: var(--accent);
+}
+.tone-error {
+	color: var(--err);
+}
+.tone-error .vm-dot {
+	background: var(--err);
+}
+.sync-synced .sync-dot {
+	background: var(--ok);
+}
 .sync-writing .sync-dot {
 	background: var(--accent);
-	animation: blink 0.9s ease-in-out infinite;
 }
 .sync-queued .sync-dot {
 	background: var(--warn);
@@ -125,18 +136,12 @@ button.seg:hover {
 .sync-error .sync-dot {
 	background: var(--err);
 }
-@keyframes blink {
-	50% {
-		opacity: 0.3;
-	}
-}
 .spacer {
 	flex: 1;
 }
 .action kbd {
+	height: 18px;
 	padding: 0 4px;
-	line-height: 14px;
-	font-size: 10px;
 }
 .sr-only {
 	position: absolute;

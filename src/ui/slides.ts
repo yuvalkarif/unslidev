@@ -176,3 +176,8 @@ export function slideAtLine(slides: SlideInfo[], line: number): SlideInfo | unde
 	}
 	return found;
 }
+
+/** A slide number as the UI shows it, two digits: 1 → "01". */
+export function slideNo(no: number | null | undefined): string {
+	return no == null ? "––" : String(no).padStart(2, "0");
+}

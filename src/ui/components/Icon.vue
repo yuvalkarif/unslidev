@@ -19,7 +19,6 @@ const PATHS = {
 	cpu: "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4",
 	layers: "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
 	server: "M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01",
-	sparkle: "M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6",
 	shield: "M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z",
 	search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4.2-4.2",
 	sidebar: "M4 5h16v14H4zM9.5 5v14",
@@ -29,6 +28,7 @@ const PATHS = {
 	save: "M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6",
 	copy: "M9 9h11v11H9zM5 15H4V4h11v1",
 	info: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v5M12 8v.01",
+	contrast: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 3v18M12 7h4M12 11h5.5M12 15h5M12 19h2",
 	circleCheck: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8.5 12.5l2.5 2.5 4.5-5",
 	command: "M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z",
 	slides: "M4 5h16v11H4zM8 20h8M12 16v4",
@@ -48,7 +48,7 @@ withDefaults(defineProps<{ name: IconName; size?: number | string }>(), { size: 
 		viewBox="0 0 24 24"
 		fill="none"
 		stroke="currentColor"
-		stroke-width="1.9"
+		stroke-width="1.5"
 		stroke-linecap="round"
 		stroke-linejoin="round"
 		aria-hidden="true"

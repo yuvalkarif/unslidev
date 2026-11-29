@@ -28,7 +28,7 @@ defineEmits<{ click: [event: MouseEvent] }>();
 			:data-disabled="disabled || undefined"
 			@click="(e: MouseEvent) => !disabled && $emit('click', e)"
 		>
-			<Icon :name="icon" :size="small ? 14 : 15" />
+			<Icon :name="icon" />
 		</TooltipTrigger>
 		<TooltipContent :side="side" :side-offset="6">
 			{{ label }}

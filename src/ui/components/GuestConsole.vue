@@ -47,7 +47,7 @@ function onKey(e: KeyboardEvent) {
 <template>
 	<section class="console" aria-label="Guest console" data-testid="console">
 		<header class="bar">
-			<Icon name="terminal" :size="13" />
+			<Icon name="terminal" />
 			<span class="name">Guest console</span>
 			<span class="count">{{ lines.length }} lines</span>
 			<span class="spacer" />
@@ -64,7 +64,7 @@ function onKey(e: KeyboardEvent) {
 				v-model:value="cmd"
 				class="prompt-input"
 				:disabled="!canExec"
-				:placeholder="canExec ? 'Run a command in the guest (ls /work, ps, cat slides.md) · ↑ for history' : 'Available once the VM is running'"
+				:placeholder="canExec ? 'Run a command in the guest, like ls /work · ↑ for history' : 'Available once the VM is running'"
 				spellcheck="false"
 				autocomplete="off"
 				aria-label="Guest shell command"
@@ -86,20 +86,19 @@ function onKey(e: KeyboardEvent) {
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	height: 32px;
-	padding: 0 6px 0 12px;
+	height: 36px;
+	padding: 0 4px 0 16px;
 	flex: none;
 	color: var(--fg-muted);
-	font-size: 12px;
 	background: var(--bg-1);
 	border-bottom: 1px solid var(--border);
 }
 .name {
-	font-weight: 600;
-	color: var(--fg);
+	font-weight: 500;
+	color: var(--fg-strong);
 }
 .count {
-	font: 11px var(--font-mono);
+	font: 400 12px var(--font-mono);
 }
 .spacer {
 	flex: 1;
@@ -108,16 +107,16 @@ function onKey(e: KeyboardEvent) {
 	flex: 1;
 	min-height: 0;
 	overflow: auto;
-	padding: 6px 12px;
-	font: 12px/1.55 var(--font-mono);
+	padding: 8px 16px;
+	font: 400 12px/20px var(--font-mono);
 	color: var(--fg);
 }
 .line {
 	white-space: pre-wrap;
-	word-break: break-all;
+	overflow-wrap: anywhere;
 }
 .line.note {
-	color: var(--accent);
+	color: var(--fg-strong);
 }
 .empty {
 	color: var(--fg-muted);
@@ -126,14 +125,14 @@ function onKey(e: KeyboardEvent) {
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	padding: 0 12px;
-	height: 32px;
+	padding: 0 16px;
+	height: 36px;
 	border-top: 1px solid var(--border);
 	flex: none;
 }
 .ps1 {
-	font-family: var(--font-mono);
-	color: var(--accent);
+	font: 400 12px var(--font-mono);
+	color: var(--fg-muted);
 }
 .prompt-input {
 	flex: 1;

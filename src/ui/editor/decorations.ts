@@ -1,10 +1,10 @@
 // Visual slide structure in the editor: frontmatter blocks get a tinted band
 // with key/value colours, separators get a rule, and every slide's first line
-// gets a "slide N" badge.
+// gets its number, like "02 · two-cols".
 import { syntaxTree } from "@codemirror/language";
 import { type EditorState, type Extension, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
-import { parseSlides, type SlideInfo } from "../slides.ts";
+import { parseSlides, slideNo, type SlideInfo } from "../slides.ts";
 
 export const slidesField = StateField.define<SlideInfo[]>({
 	create: (state) => parseSlides(state.doc.toString()),
@@ -24,7 +24,7 @@ class SlideBadge extends WidgetType {
 	toDOM() {
 		const el = document.createElement("span");
 		el.className = "cm-slide-badge";
-		el.textContent = (this.no === null ? "hidden" : `slide ${this.no}`) + (this.layout ? ` · ${this.layout}` : "");
+		el.textContent = (this.no === null ? "hidden" : slideNo(this.no)) + (this.layout ? ` · ${this.layout}` : "");
 		return el;
 	}
 	ignoreEvent() {
