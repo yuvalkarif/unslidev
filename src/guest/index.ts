@@ -290,8 +290,10 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		const consoleText = new TextDecoder();
 		const abs = (u: string) => new URL(u, location.href).href;
 		const busted = (u: string) => bust ? `${u}${u.includes("?") ? "&" : "?"}v=${bust}` : u;
-		const distroUrl = busted(abs(opts.distroUrl ?? `${import.meta.env.BASE_URL}images/alpine.erofs`));
-		const imageUrl = busted(abs(opts.imageUrl ?? `${import.meta.env.BASE_URL}images/slidev.erofs`));
+		// VITE_IMAGES_BASE: PR previews on GitHub Pages share the main site's images.
+		const images = import.meta.env.VITE_IMAGES_BASE ?? `${import.meta.env.BASE_URL}images/`;
+		const distroUrl = busted(abs(opts.distroUrl ?? `${images}alpine.erofs`));
+		const imageUrl = busted(abs(opts.imageUrl ?? `${images}slidev.erofs`));
 		const [distroDisk, imageDisk] = await probeDisks([distroUrl, imageUrl]);
 		const want = await expected(new URL("manifest.json", imageUrl).href, [distroDisk!, imageDisk!]);
 		const prefetch = opts.prefetchImage !== false && imageDisk!.size ? { prefetch: imageDisk!.size } : {};

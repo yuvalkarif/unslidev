@@ -1,17 +1,25 @@
-# Deploy the editor to GitHub Pages. The Slidev image is not built here (it
-# takes a while and needs an emulated boot to warm): `pnpm release-image`
-# uploads a local build as a release, and image/release.txt names it.
+# Deploy the editor to GitHub Pages: main at the root, and each open PR's latest
+# preview build (preview.yml) at pr/<number>/. Runs on a push to main and after
+# every Preview run, always from main (the github-pages environment only takes
+# main). The Slidev image is not built here (it takes a while and needs an
+# emulated boot to warm): `pnpm release-image` uploads a local build as a
+# release, and image/release.txt names it.
 name: Pages
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_run:
+    workflows: [Preview]
+    types: [completed]
 
 permissions:
   contents: read
   pages: write
   id-token: write
+  actions: read
+  pull-requests: write
 
 concurrency:
   group: pages
@@ -20,24 +28,39 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      previews: ${{ steps.previews.outputs.previews }}
     steps:
       - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
         with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Alpine image (unkernel release)
-        run: pnpm assets
-      - name: Slidev image (this repo's release)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release download "$(cat image/release.txt)" --dir public/images --pattern slidev.erofs --pattern manifest.json --clobber
+          ref: main
+      - uses: ./.github/actions/setup
+      - uses: ./.github/actions/images
+        with:
+          token: ${{ github.token }}
       - name: Build
         env:
           UNSLIDEV_BASE: /${{ github.event.repository.name }}/
         run: pnpm build
+      # Each entry of the output is <pr>:<commit> for the comment step.
+      - name: PR previews
+        id: previews
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          previews=""
+          for n in $(gh pr list --repo "$REPO" --state open --limit 100 --json number,isCrossRepository -q '.[] | select(.isCrossRepository | not) | .number'); do
+            artifact=$(gh api "repos/$REPO/actions/artifacts?name=preview-pr-$n&per_page=1" -q '.artifacts[0] | select(.expired | not) | "\(.id) \(.workflow_run.head_sha)"')
+            if [ -z "$artifact" ]; then echo "PR $n: no preview build"; continue; fi
+            id=${artifact% *} sha=${artifact#* }
+            gh api "repos/$REPO/actions/artifacts/$id/zip" > "$RUNNER_TEMP/pr.zip"
+            mkdir -p "dist/pr/$n"
+            unzip -q "$RUNNER_TEMP/pr.zip" -d "dist/pr/$n"
+            echo "PR $n: artifact $id ($sha)"
+            previews="$previews $n:$sha"
+          done
+          echo "previews=$previews" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@v4
         with:
           path: dist
@@ -51,3 +74,23 @@ jobs:
     steps:
       - id: deploy
         uses: actions/deploy-pages@v4
+      # Every deployed PR's comment gets its link and live commit. The comment
+      # is edited, not posted again, so a PR keeps one.
+      - uses: actions/checkout@v5
+        if: needs.build.outputs.previews != ''
+        with:
+          ref: main
+      - name: Comment preview links
+        if: needs.build.outputs.previews != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PAGE_URL: ${{ steps.deploy.outputs.page_url }}
+          PREVIEWS: ${{ needs.build.outputs.previews }}
+        run: |
+          for entry in $PREVIEWS; do
+            n=${entry%%:*} sha=${entry#*:}
+            scripts/preview-comment.sh "$n" "✅ Preview: ${PAGE_URL}pr/$n/
+
+          Live at $sha. This comment updates on each push."
+          done

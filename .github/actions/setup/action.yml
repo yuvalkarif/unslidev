@@ -1,0 +1,13 @@
+# Node, pnpm and the project's dependencies.
+name: Setup
+description: Install Node, pnpm and dependencies
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v4
+    - uses: actions/setup-node@v5
+      with:
+        node-version: 24
+        cache: pnpm
+    - shell: bash
+      run: pnpm install --frozen-lockfile
