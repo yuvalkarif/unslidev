@@ -29,7 +29,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     outputs:
-      previews: ${{ steps.previews.outputs.numbers }}
+      previews: ${{ steps.previews.outputs.previews }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -42,23 +42,25 @@ jobs:
         env:
           UNSLIDEV_BASE: /${{ github.event.repository.name }}/
         run: pnpm build
+      # Each entry of the output is <pr>:<commit> for the comment step.
       - name: PR previews
         id: previews
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          numbers=""
+          previews=""
           for n in $(gh pr list --repo "$REPO" --state open --limit 100 --json number,isCrossRepository -q '.[] | select(.isCrossRepository | not) | .number'); do
-            id=$(gh api "repos/$REPO/actions/artifacts?name=preview-pr-$n&per_page=1" -q '.artifacts[0] | select(.expired | not) | .id')
-            if [ -z "$id" ]; then echo "PR $n: no preview build"; continue; fi
+            artifact=$(gh api "repos/$REPO/actions/artifacts?name=preview-pr-$n&per_page=1" -q '.artifacts[0] | select(.expired | not) | "\(.id) \(.workflow_run.head_sha)"')
+            if [ -z "$artifact" ]; then echo "PR $n: no preview build"; continue; fi
+            id=${artifact% *} sha=${artifact#* }
             gh api "repos/$REPO/actions/artifacts/$id/zip" > "$RUNNER_TEMP/pr.zip"
             mkdir -p "dist/pr/$n"
             unzip -q "$RUNNER_TEMP/pr.zip" -d "dist/pr/$n"
-            echo "PR $n: artifact $id"
-            numbers="$numbers $n"
+            echo "PR $n: artifact $id ($sha)"
+            previews="$previews $n:$sha"
           done
-          echo "numbers=$numbers" >> "$GITHUB_OUTPUT"
+          echo "previews=$previews" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@v4
         with:
           path: dist
@@ -72,7 +74,12 @@ jobs:
     steps:
       - id: deploy
         uses: actions/deploy-pages@v4
-      # One comment per PR with its preview link (the link does not change).
+      # Every deployed PR's comment gets its link and live commit. The comment
+      # is edited, not posted again, so a PR keeps one.
+      - uses: actions/checkout@v5
+        if: needs.build.outputs.previews != ''
+        with:
+          ref: main
       - name: Comment preview links
         if: needs.build.outputs.previews != ''
         env:
@@ -81,9 +88,9 @@ jobs:
           PAGE_URL: ${{ steps.deploy.outputs.page_url }}
           PREVIEWS: ${{ needs.build.outputs.previews }}
         run: |
-          marker="<!-- pages-preview -->"
-          for n in $PREVIEWS; do
-            if gh api --paginate "repos/$REPO/issues/$n/comments" -q '.[].body' | grep -qF "$marker"; then continue; fi
-            gh pr comment "$n" --repo "$REPO" --body "$marker
-          Preview: ${PAGE_URL}pr/$n/ (updates on each push)"
+          for entry in $PREVIEWS; do
+            n=${entry%%:*} sha=${entry#*:}
+            scripts/preview-comment.sh "$n" "✅ Preview: ${PAGE_URL}pr/$n/
+
+          Live at $sha. This comment updates on each push."
           done

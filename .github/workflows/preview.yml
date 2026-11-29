@@ -1,6 +1,8 @@
 # Build each pull request's editor for a preview at /<repo>/pr/<number>/. This
 # only builds (a PR's code gets no Pages access): pages.yml runs after it, from
-# main, and deploys main with every open PR's latest preview beside it.
+# main, and deploys main with every open PR's latest preview beside it. Each PR
+# has one comment (scripts/preview-comment.sh) that follows the preview:
+# building, failed, live (pages.yml) or removed.
 name: Preview
 
 on:
@@ -9,10 +11,18 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write
 
 concurrency:
   group: preview-${{ github.event.number }}
   cancel-in-progress: true
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  REPO: ${{ github.repository }}
+  PR: ${{ github.event.number }}
+  SHA: ${{ github.event.pull_request.head.sha }}
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
 jobs:
   build:
@@ -21,6 +31,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: Comment building
+        run: scripts/preview-comment.sh "$PR" "⏳ Building the preview for $SHA ([log]($RUN_URL))"
       - uses: ./.github/actions/setup
       # The images are about 200 MB: a PR that keeps main's images (same
       # image/release.txt and unkernel) loads them from the main site.
@@ -49,10 +61,15 @@ jobs:
           name: preview-pr-${{ github.event.number }}
           path: dist
           retention-days: 30
+      - name: Comment build failed
+        if: failure()
+        run: scripts/preview-comment.sh "$PR" "❌ The preview build for $SHA failed ([log]($RUN_URL))"
 
   # A closed PR still runs this workflow, so pages.yml redeploys without it.
   closed:
-    if: github.event.action == 'closed'
+    if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
-      - run: echo "PR ${{ github.event.number }} closed; pages.yml drops its preview"
+      - uses: actions/checkout@v5
+      - name: Comment removed
+        run: scripts/preview-comment.sh "$PR" "The preview was removed when this PR closed."
