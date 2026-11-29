@@ -90,3 +90,12 @@ export function loadThemes(): Promise<string[]> {
 	})();
 	return themes;
 }
+
+/**
+ * The URL of Slidev's `@slidev/layouts` module on the dev server. The guest's
+ * previewUrl is root-relative ("/unslidev/vm/<id>/3030/"), so it's resolved
+ * against the page first.
+ */
+export function layoutsModuleUrl(previewUrl: string, pageHref: string): string {
+	return new globalThis.URL("@slidev/layouts", new globalThis.URL(previewUrl, pageHref)).href;
+}

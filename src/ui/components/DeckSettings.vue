@@ -10,11 +10,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch, SwitchThumb } from "@ui-sdk/vue/switch";
 import { onMounted, reactive, ref, watch } from "vue";
 import { FALLBACK_THEMES, loadThemes, TRANSITIONS } from "../layouts.ts";
-import { getFrontmatter, type FmValue } from "../slideOps.ts";
+import { getFrontmatter, type FmPatch } from "../slideOps.ts";
 import Icon from "./Icon.vue";
 
 const props = defineProps<{ doc: string }>();
-const emit = defineEmits<{ save: [values: Record<string, FmValue | null>] }>();
+const emit = defineEmits<{ save: [patch: FmPatch] }>();
 const open = defineModel<boolean>("open", { required: true });
 
 const themes = ref<string[]>(FALLBACK_THEMES);
@@ -71,29 +71,32 @@ function blank(): Form {
 	};
 }
 
-const TRUE = /^(true|yes|on)$/i;
+// Fonts written as YAML lists are shown joined and written back as lists.
+let fontLists: Record<"sans" | "serif" | "mono", boolean> = { sans: false, serif: false, mono: false };
+
 function load() {
 	const fm = getFrontmatter(props.doc, 0);
-	const s = (v: FmValue | undefined) => (typeof v === "string" ? v : "");
-	const sub = (v: FmValue | undefined, k: string) => (v && typeof v === "object" ? (v[k] ?? "") : "");
-	const fonts = fm.fonts;
-	const drawings = fm.drawings;
-	const width = Number.parseFloat(s(fm.canvasWidth));
+	const s = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : "");
+	const map = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+	const fonts = map(fm.fonts);
+	const drawings = map(fm.drawings);
+	const font = (k: "sans" | "serif" | "mono") => (Array.isArray(fonts[k]) ? (fonts[k] as unknown[]).map(s).join(", ") : s(fonts[k]));
+	fontLists = { sans: Array.isArray(fonts.sans), serif: Array.isArray(fonts.serif), mono: Array.isArray(fonts.mono) };
 	Object.assign(form, {
 		theme: s(fm.theme),
 		title: s(fm.title),
-		sans: sub(fonts, "sans"),
-		serif: sub(fonts, "serif"),
-		mono: sub(fonts, "mono"),
+		sans: font("sans"),
+		serif: font("serif"),
+		mono: font("mono"),
 		aspectRatio: s(fm.aspectRatio),
 		colorSchema: s(fm.colorSchema) || "auto",
 		transition: s(fm.transition),
-		drawingsEnabled: sub(drawings, "enabled") === "" ? true : TRUE.test(sub(drawings, "enabled")),
-		drawingsPersist: TRUE.test(sub(drawings, "persist")),
-		record: s(fm.record) || "dev",
-		lineNumbers: TRUE.test(s(fm.lineNumbers)),
-		mdc: TRUE.test(s(fm.mdc)),
-		canvasWidth: Number.isFinite(width) ? width : null,
+		drawingsEnabled: drawings.enabled !== false,
+		drawingsPersist: !!drawings.persist,
+		record: fm.record === undefined || fm.record === null ? "dev" : s(fm.record),
+		lineNumbers: !!fm.lineNumbers,
+		mdc: !!fm.mdc,
+		canvasWidth: typeof fm.canvasWidth === "number" ? fm.canvasWidth : null,
 	} satisfies Form);
 	base = { ...form };
 }
@@ -103,31 +106,30 @@ function changed<K extends keyof Form>(k: K) {
 	return form[k] !== base[k];
 }
 
+// Only the edited keys go into the patch, nested ones by path, so the rest of
+// `fonts` or `drawings` (a provider, a custom persist path) stays as written.
 function save() {
-	const out: Record<string, FmValue | null> = {};
-	const text = (k: "theme" | "title" | "aspectRatio" | "transition", key: string = k) => {
-		if (changed(k)) out[key] = form[k].trim() || null;
-	};
-	text("theme");
-	text("title");
-	text("aspectRatio");
-	text("transition");
+	const out: FmPatch = {};
+	for (const k of ["theme", "title", "aspectRatio", "transition"] as const) if (changed(k)) out[k] = form[k].trim() || null;
 	if (changed("colorSchema")) out.colorSchema = form.colorSchema === "auto" ? null : form.colorSchema;
-	if (changed("record")) out.record = form.record === "dev" ? null : form.record;
-	if (changed("lineNumbers")) out.lineNumbers = form.lineNumbers ? "true" : null;
-	if (changed("mdc")) out.mdc = form.mdc ? "true" : null;
-	if (changed("canvasWidth")) out.canvasWidth = form.canvasWidth === null ? null : String(form.canvasWidth);
-	if (changed("sans") || changed("serif") || changed("mono")) {
-		const fonts: Record<string, string> = {};
-		for (const k of ["sans", "serif", "mono"] as const) if (form[k].trim()) fonts[k] = form[k].trim();
-		out.fonts = Object.keys(fonts).length ? fonts : null;
+	if (changed("record")) out.record = form.record === "dev" ? null : form.record === "true" ? true : form.record === "false" ? false : form.record;
+	if (changed("lineNumbers")) out.lineNumbers = form.lineNumbers || null;
+	if (changed("mdc")) out.mdc = form.mdc || null;
+	if (changed("canvasWidth")) out.canvasWidth = form.canvasWidth;
+	for (const k of ["sans", "serif", "mono"] as const) {
+		if (!changed(k)) continue;
+		const v = form[k].trim();
+		out[`fonts.${k}`] = !v
+			? null
+			: fontLists[k]
+				? v
+						.split(",")
+						.map((f) => f.trim())
+						.filter(Boolean)
+				: v;
 	}
-	if (changed("drawingsEnabled") || changed("drawingsPersist")) {
-		const d: Record<string, string> = {};
-		if (!form.drawingsEnabled) d.enabled = "false";
-		if (form.drawingsPersist) d.persist = "true";
-		out.drawings = Object.keys(d).length ? d : null;
-	}
+	if (changed("drawingsEnabled")) out["drawings.enabled"] = form.drawingsEnabled ? null : false;
+	if (changed("drawingsPersist")) out["drawings.persist"] = form.drawingsPersist || null;
 	if (Object.keys(out).length) emit("save", out);
 	open.value = false;
 }
@@ -167,7 +169,7 @@ function save() {
 					<legend class="label">Fonts</legend>
 					<Field class="field">
 						<FieldLabel class="sub">Sans</FieldLabel>
-						<Input v-model="form.sans" placeholder="Inter" spellcheck="false" />
+						<Input v-model="form.sans" placeholder="Inter" spellcheck="false" data-testid="deck-font-sans" />
 					</Field>
 					<Field class="field">
 						<FieldLabel class="sub">Serif</FieldLabel>
@@ -242,7 +244,7 @@ function save() {
 					</label>
 					<label class="switch-row">
 						<span class="label">Keep drawings</span>
-						<Switch v-model:checked="form.drawingsPersist" :disabled="!form.drawingsEnabled"><SwitchThumb /></Switch>
+						<Switch v-model:checked="form.drawingsPersist" :disabled="!form.drawingsEnabled" data-testid="deck-drawings-persist"><SwitchThumb /></Switch>
 					</label>
 					<label class="switch-row">
 						<span class="label">Code line numbers</span>

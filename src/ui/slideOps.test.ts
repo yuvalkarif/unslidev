@@ -13,8 +13,8 @@ import {
 	setHeadmatterMany,
 	setNotes,
 	toChange,
+	setFrontmatterMany,
 	toggleHidden,
-	yamlValue,
 } from "./slideOps.ts";
 import { parseSlides } from "./slides.ts";
 
@@ -204,6 +204,15 @@ describe("moveSlide", () => {
 		expect(parseSlides(back.text).map((s) => [s.title, s.frontmatter])).toEqual(parseSlides(DECK).map((s) => [s.title, s.frontmatter]));
 	});
 
+	it("moving the first slide takes its layout's props along", () => {
+		const text = md("---", "theme: seriph", "layout: image", "image: /a.png", "---", "# A", "", "---", "layout: image", "image: /b.png", "---", "", "# B", "");
+		const r = moveSlide(text, 0, 1);
+		const [first, second] = parseSlides(r.text);
+		expect(first.frontmatter).toEqual({ theme: "seriph", layout: "image", image: "/b.png" });
+		expect(second.frontmatter).toEqual({ layout: "image", image: "/a.png" });
+		expect(second.title).toBe("A");
+	});
+
 	it("moves the first slide of a plain deck down", () => {
 		const r = moveSlide(PLAIN, 0, 1);
 		expect(titles(r.text)).toEqual(["Two", "One", "Three"]);
@@ -221,6 +230,16 @@ describe("moveSlide", () => {
 		const r = moveSlide(text, 1, 0);
 		expect(titles(r.text)).toEqual(["B", "A"]);
 		expect(r.text).toContain("<!--\n---\ncommented\n-->");
+	});
+});
+
+describe("slide identity", () => {
+	it("reports where each slide came from", () => {
+		expect(insertSlide(PLAIN, 0).from).toEqual([0, null, 1, 2]);
+		expect(duplicateSlide(PLAIN, 2).from).toEqual([0, 1, 2, null]);
+		expect(deleteSlide(PLAIN, 1).from).toEqual([0, 2]);
+		expect(moveSlide(PLAIN, 0, 2).from).toEqual([1, 2, 0]);
+		expect(setFrontmatter(PLAIN, 1, "class", "x").from).toBeUndefined();
 	});
 });
 
@@ -268,7 +287,7 @@ describe("frontmatter", () => {
 
 	it("reads quoted and commented values", () => {
 		const text = md("---", 'title: "A: B"', "theme: 'it''s'", "lineNumbers: true # yes", "---", "");
-		expect(getFrontmatter(text, 0)).toEqual({ title: "A: B", theme: "it's", lineNumbers: "true" });
+		expect(getFrontmatter(text, 0)).toEqual({ title: "A: B", theme: "it's", lineNumbers: true });
 	});
 
 	it("sets several headmatter keys at once", () => {
@@ -276,15 +295,56 @@ describe("frontmatter", () => {
 		expect(parseSlides(r.text)[0].frontmatter).toEqual({ theme: "seriph", layout: "cover", class: "text-center", aspectRatio: "4/3" });
 	});
 
-	it("quotes values only when YAML needs it", () => {
-		expect(yamlValue("center")).toBe("center");
-		expect(yamlValue("https://example.com/a.png")).toBe("https://example.com/a.png");
-		expect(yamlValue("text-center bg-red")).toBe("text-center bg-red");
-		expect(yamlValue("a: b")).toBe('"a: b"');
-		expect(yamlValue("#fff")).toBe('"#fff"');
-		expect(yamlValue("")).toBe('""');
-		expect(yamlValue("- x")).toBe('"- x"');
-		expect(yamlValue("Hello # world")).toBe('"Hello # world"');
+	it("writes typed values that read back the same", () => {
+		const title = setHeadmatter(PLAIN, "title", "123");
+		expect(title.text.startsWith('---\ntitle: "123"\n---\n')).toBe(true);
+		expect(getFrontmatter(title.text, 0).title).toBe("123");
+		for (const v of ["A # B", "a: b", "#fff", "- x", "true", "", " padded "]) {
+			expect(getFrontmatter(setHeadmatter(PLAIN, "title", v).text, 0).title).toBe(v);
+		}
+		const n = setFrontmatterMany(PLAIN, 1, { clicks: 4, zoom: 0.8, hide: true });
+		expect(n.text).toContain("---\nclicks: 4\nzoom: 0.8\nhide: true\n---\n");
+		expect(getFrontmatter(n.text, 1)).toEqual({ clicks: 4, zoom: 0.8, hide: true });
+	});
+
+	it("keeps a scalar's quoting when its type stays, and replaces it when the type changes", () => {
+		const text = md("---", "title: 'Old' # the deck", 'clicks: "3"', "---", "# A", "");
+		const r = setHeadmatterMany(text, { title: "New", clicks: 4 });
+		expect(r.text).toBe(md("---", "title: 'New' # the deck", "clicks: 4", "---", "# A", ""));
+	});
+
+	it("patches nested keys and keeps their siblings, types and comments", () => {
+		const text = md(
+			"---",
+			"# deck settings",
+			"fonts:",
+			"  sans: Inter",
+			"  provider: none # offline",
+			"  local: Inter",
+			"drawings:",
+			"  persist: .slidev/my-drawings",
+			"title: x",
+			"---",
+			"# A",
+			"",
+		);
+		const r = setHeadmatterMany(text, { "fonts.sans": "Roboto", "fonts.mono": "Fira Code", "drawings.enabled": false });
+		expect(getFrontmatter(r.text, 0)).toEqual({
+			fonts: { sans: "Roboto", provider: "none", local: "Inter", mono: "Fira Code" },
+			drawings: { persist: ".slidev/my-drawings", enabled: false },
+			title: "x",
+		});
+		expect(r.text).toContain("# deck settings\n");
+		expect(r.text).toContain("provider: none # offline");
+		// Removing the last nested key removes the map.
+		const back = setHeadmatterMany(r.text, { "drawings.enabled": null, "drawings.persist": null });
+		expect(getFrontmatter(back.text, 0).drawings).toBeUndefined();
+		expect(() => setHeadmatterMany(text, { "fonts.a b": "x" })).toThrow();
+	});
+
+	it("refuses to rewrite frontmatter that isn't valid YAML", () => {
+		const text = md("---", "title: [unclosed", "---", "# A", "");
+		expect(() => setHeadmatter(text, "theme", "seriph")).toThrow(/YAML/);
 	});
 
 	it("toggles hide, which takes the slide out of the numbering", () => {
@@ -318,8 +378,20 @@ describe("notes", () => {
 		expect(getNotes("# A\n\n<!-- hidden -->\n\ntext\n", 0)).toBe("");
 	});
 
-	it("ignores a comment inside a code fence", () => {
-		expect(getNotes("# A\n\n```html\n<!-- code -->\n", 0)).toBe("");
+	it("ignores a comment inside a closed code fence", () => {
+		expect(getNotes("# A\n\n```html\n<!-- code -->\n```\n", 0)).toBe("");
+	});
+
+	it("reads and edits a comment on the heading's line, as Slidev does", () => {
+		const text = md("# One <!-- note -->", "", "---", "", "# Two", "");
+		expect(getNotes(text, 0)).toBe("note");
+		const replaced = setNotes(text, 0, "new");
+		expect(replaced.text).toBe(md("# One <!-- new -->", "", "---", "", "# Two", ""));
+		expect(replaced.text.match(/<!--/g)).toHaveLength(1);
+		const multi = setNotes(text, 0, "a\nb");
+		expect(multi.text).toBe(md("# One", "", "<!--", "a", "b", "-->", "", "---", "", "# Two", ""));
+		expect(titles(multi.text)).toEqual(["One", "Two"]);
+		expect(setNotes(text, 0, "").text).toBe(md("# One", "", "---", "", "# Two", ""));
 	});
 
 	it("adds, replaces and removes notes", () => {

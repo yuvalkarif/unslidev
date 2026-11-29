@@ -13,7 +13,6 @@ import {
 } from "@ui-sdk/vue/menu";
 import { computed, nextTick, ref } from "vue";
 import { NEW_SLIDE_LAYOUTS } from "../layouts.ts";
-import { slideKeys } from "../outline/keys.ts";
 import { SortableOutline, SortableOutlineItem, type OrderChangeDetails } from "../outline/sortable.ts";
 import { isHidden } from "../slideOps.ts";
 import { slideNo, type SlideInfo } from "../slides.ts";
@@ -23,7 +22,8 @@ export type OutlineAction = "add" | "duplicate" | "move-up" | "move-down" | "tog
 
 const props = defineProps<{
 	slides: SlideInfo[];
-	doc: string;
+	/** A stable id per slide (outline/ids.ts): row keys that follow a slide when it moves. */
+	ids: string[];
 	current: number;
 	editing: number;
 	shortcuts: Partial<Record<OutlineAction, string>>;
@@ -37,7 +37,7 @@ const emit = defineEmits<{
 	menuOpen: [open: boolean];
 }>();
 
-const keys = computed(() => slideKeys(props.doc, props.slides));
+const keys = computed(() => props.ids);
 const byKey = computed(() => new Map(keys.value.map((k, i) => [k, props.slides[i]])));
 const selected = computed(() => {
 	const i = props.slides.findIndex((s) => s.no === props.current);

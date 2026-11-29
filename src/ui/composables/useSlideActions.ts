@@ -13,6 +13,8 @@ import { expand, SNIPPETS } from "../snippets.ts";
 import { useToast } from "./useToast.ts";
 
 export interface EditorApi {
+	/** The document as the editor holds it: CodeMirror turns CRLF into "\n". */
+	text(): string;
 	applyChanges(changes: { from: number; to: number; insert: string }[], opts?: { line?: number; focus?: boolean }): void;
 	insertText(text: string, cursor?: number): void;
 }
@@ -28,11 +30,12 @@ export const SLIDE_SHORTCUTS = {
 } as const;
 
 export function useSlideActions(opts: {
-	doc: Ref<string>;
 	slides: ComputedRef<SlideInfo[]>;
 	editor: Ref<EditorApi | undefined>;
 	/** The slide the cursor is in, or the one selected in the outline. */
 	activeIndex: Ref<number>;
+	/** Told how slides move, so outline rows keep their identity. `refresh` applies a move that left the text as it was. */
+	ids?: { permute(from: (number | null)[]): void; refresh(): void };
 }) {
 	const { show: toast } = useToast();
 	const propertiesOpen = ref(false);
@@ -42,7 +45,8 @@ export function useSlideActions(opts: {
 	function apply(op: (text: string) => OpResult, focus = false): OpResult | undefined {
 		const editor = opts.editor.value;
 		if (!editor) return;
-		const before = opts.doc.value;
+		// Offsets must be into the editor's text, which can differ from what was loaded (CRLF).
+		const before = editor.text();
 		let r: OpResult;
 		try {
 			r = op(before);
@@ -50,7 +54,10 @@ export function useSlideActions(opts: {
 			toast("Couldn't change the slides", { description: String((e as Error).message ?? e), type: "error" });
 			return;
 		}
+		if (r.from) opts.ids?.permute(r.from);
 		if (r.text !== before) editor.applyChanges([toChange(before, r.text)], { line: r.line, focus });
+		// Swapping two identical slides changes nothing in slides.md, but the rows still swap.
+		else if (r.from) opts.ids?.refresh();
 		return r;
 	}
 

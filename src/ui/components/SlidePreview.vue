@@ -12,6 +12,7 @@
 // and are retried until they land or PENDING_MS passes.
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { SlidevGuest } from "../../guest/types.ts";
+import { layoutsModuleUrl } from "../layouts.ts";
 
 const props = defineProps<{ guest: SlidevGuest | null; ready: boolean }>();
 const emit = defineEmits<{ slide: [no: number]; clicks: [state: ClickState] }>();
@@ -149,7 +150,7 @@ async function layouts(): Promise<string[]> {
 	const w = frame.value?.contentWindow as (Window & { Function: FunctionConstructor }) | null | undefined;
 	if (!w || !props.guest) return [];
 	try {
-		const url = new URL("@slidev/layouts", props.guest.previewUrl("/")).href;
+		const url = layoutsModuleUrl(props.guest.previewUrl("/"), location.href);
 		// Import in the preview's realm, so the dev server resolves it like Slidev's own client does.
 		const load = new w.Function("u", "return import(u)") as (u: string) => Promise<{ default?: Record<string, unknown> }>;
 		const mod = await Promise.race([load(url), new Promise<never>((_, no) => setTimeout(() => no(new Error("timeout")), 5000))]);

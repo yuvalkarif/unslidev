@@ -280,6 +280,22 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 		assert(JSON.stringify(await titles()) === JSON.stringify(original), "undo restores the outline");
 	});
 
+	await check("Ctrl+Enter then typing: the first Ctrl+Z undoes only the typing", async () => {
+		await page.locator('[data-testid="outline"] .item[data-no="2"]').click();
+		await page.waitForTimeout(100);
+		await page.locator(".cm-content").click();
+		await page.keyboard.press("Control+Enter");
+		await waitCount(original.length + 1);
+		await page.keyboard.press("End");
+		await page.keyboard.type(" Hi");
+		await page.waitForFunction(() => (localStorage.getItem("unslidev:slides.md") ?? "").includes("# New slide Hi"), null, { timeout: 3000 });
+		await page.keyboard.press("Control+z");
+		await page.waitForFunction(() => !(localStorage.getItem("unslidev:slides.md") ?? "").includes("Hi"), null, { timeout: 3000 });
+		assert((await titles()).length === original.length + 1, "the new slide is still there after undoing the typing");
+		await page.keyboard.press("Control+z");
+		await waitCount(original.length);
+	});
+
 	await check("outline context menu duplicates, moves and deletes a slide", async () => {
 		await menuOn(2, "Duplicate");
 		await waitCount(original.length + 1);
@@ -441,6 +457,16 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 		await page.getByTestId("prop-class").press("Enter");
 		await page.getByTestId("prop-layout").fill("center");
 		await page.getByTestId("prop-layout").press("Tab");
+		await page.getByTestId("prop-clicks").fill("4");
+		await page.getByTestId("prop-clicks").press("Enter");
+		await page.waitForFunction(() => /\nclicks: 4\n/.test(localStorage.getItem("unslidev:slides.md") ?? ""), null, { timeout: 3000 }).catch(() => {
+			throw new Error("typing 4 and Enter in Clicks didn't write clicks: 4");
+		});
+		await page.getByTestId("prop-clicks").press("ArrowUp");
+		await page.waitForFunction(() => /\nclicks: 5\n/.test(localStorage.getItem("unslidev:slides.md") ?? ""), null, { timeout: 3000 });
+		await page.getByTestId("prop-clicks").fill("");
+		await page.getByTestId("prop-clicks").press("Enter");
+		await page.waitForFunction(() => !/\nclicks:/.test(localStorage.getItem("unslidev:slides.md") ?? ""), null, { timeout: 3000 });
 		await page.getByTestId("prop-notes").fill("Remember to smile");
 		await page.getByTestId("prop-notes").press("Tab");
 		await page.waitForFunction(() => (localStorage.getItem("unslidev:slides.md") ?? "").includes("<!--\nRemember to smile\n-->"), null, { timeout: 3000 });
@@ -454,8 +480,10 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 		await page.screenshot({ path: shot("desktop-properties") });
 		await page.getByRole("button", { name: "Close slide properties" }).click();
 		await panel.waitFor({ state: "detached" });
-		for (let i = 0; i < 3; i++) await undo();
+		// class, layout, clicks 4, 5 and cleared, notes: one undo step each.
+		for (let i = 0; i < 6; i++) await undo();
 		await page.waitForFunction(() => !(localStorage.getItem("unslidev:slides.md") ?? "").includes("Remember to smile"), null, { timeout: 3000 });
+		assert(!(await saved()).includes("---\nclass: text-center\nlayout: center"), "undo took back every property edit");
 	});
 
 	await check("deck settings write the headmatter as one undoable edit", async () => {
@@ -563,6 +591,99 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 	await check("no horizontal overflow at 1440", async () => {
 		const o = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 		assert(o <= 0, `overflow ${o}px`);
+	});
+	await context.close();
+}
+
+// ---------------------------------------------------------------- decks from elsewhere
+{
+	const { context, page } = await openPage({ width: 1440, height: 900 });
+	await page.locator(".cm-content").waitFor();
+	const titles = () => page.locator('[data-testid="outline"] .item .title').allInnerTexts();
+	const saved = () => page.evaluate(() => localStorage.getItem("unslidev:slides.md") ?? "");
+	const row = (i) => page.locator('[data-testid="outline"] .item').nth(i);
+	async function open(deck) {
+		await page.evaluate((d) => localStorage.setItem("unslidev:slides.md", d), deck);
+		await page.reload();
+		await page.locator(".cm-content").waitFor();
+	}
+	async function properties(i) {
+		await row(i).click();
+		await page.waitForTimeout(100);
+		await page.keyboard.press("Alt+Enter");
+		await page.getByTestId("slide-properties").waitFor();
+	}
+	async function closeProperties() {
+		await page.getByRole("button", { name: "Close slide properties" }).click();
+		await page.getByTestId("slide-properties").waitFor({ state: "detached" });
+	}
+
+	await check("a CRLF deck: Add right after loading inserts whole slides", async () => {
+		await open("# First\r\n\r\n---\r\n\r\n# Second\r\n");
+		await page.getByTestId("add-slide").click();
+		await page.waitForFunction(() => document.querySelectorAll('[data-testid="outline"] .item').length === 3, null, { timeout: 3000 });
+		const t = await titles();
+		assert(JSON.stringify(t) === JSON.stringify(["First", "New slide", "Second"]), `titles: ${JSON.stringify(t)}`);
+		const doc = await saved();
+		assert(doc.split("\n").includes("# Second"), `"# Second" kept whole: ${JSON.stringify(doc)}`);
+	});
+
+	await check("moving one of two identical slides keeps focus on the moved one", async () => {
+		await open("# Same\n\n---\n\n# Same\n\n---\n\n# Other\n");
+		await row(0).focus();
+		const key = await row(0).getAttribute("data-key");
+		await page.keyboard.press("Alt+ArrowDown");
+		await page.waitForFunction((k) => document.querySelector(`[data-testid="outline"] [data-key="${k}"]`)?.dataset.index === "1", key, { timeout: 3000 }).catch(async () => {
+			throw new Error(`the moved row should be second: ${await page.locator('[data-testid="outline"] .item').evaluateAll((els) => els.map((e) => e.dataset.key).join(","))}`);
+		});
+		const focused = await page.evaluate(() => ({ key: document.activeElement?.dataset.key, index: document.activeElement?.dataset.index }));
+		assert(focused.key === key && focused.index === "1", `focus after the move: ${JSON.stringify(focused)} (moved ${key})`);
+		await page.keyboard.press("Alt+ArrowDown");
+		await page.waitForTimeout(150);
+		const again = await page.evaluate(() => document.activeElement?.dataset.index);
+		assert(again === "2", `focus follows a second move: ${again}`);
+		assert(JSON.stringify(await titles()) === JSON.stringify(["Same", "Other", "Same"]), `order: ${JSON.stringify(await titles())}`);
+	});
+
+	await check("hidden state follows Slidev: disabled: true and hide: \"false\" are hidden", async () => {
+		await open('# A\n\n---\ndisabled: true\n---\n\n# B\n\n---\nhide: "false"\n---\n\n# C\n\n---\n\n# D <!-- say D -->\n');
+		const hidden = await page.locator('[data-testid="outline"] .item').evaluateAll((els) => els.map((e) => e.classList.contains("hidden")));
+		assert(JSON.stringify(hidden) === JSON.stringify([false, true, true, false]), `hidden rows: ${JSON.stringify(hidden)}`);
+		assert((await row(3).locator(".slide-no").innerText()) === "02", "D is the second numbered slide");
+		await properties(1);
+		const checked = await page.getByTestId("prop-hide").getAttribute("aria-checked");
+		assert(checked === "true", `drawer's hide switch for disabled: true: ${checked}`);
+		await closeProperties();
+		await properties(3);
+		const notes = await page.getByTestId("prop-notes").inputValue();
+		assert(notes === "say D", `inline notes in the drawer: ${JSON.stringify(notes)}`);
+		await page.getByTestId("prop-notes").fill("say D louder");
+		await page.getByTestId("prop-notes").press("Tab");
+		await page.waitForFunction(() => (localStorage.getItem("unslidev:slides.md") ?? "").includes("# D <!-- say D louder -->"), null, { timeout: 3000 });
+		assert(((await saved()).match(/<!--/g) ?? []).length === 1, `one comment: ${await saved()}`);
+		await closeProperties();
+	});
+
+	await check("deck settings patch nested keys and keep text as text", async () => {
+		await open("---\nfonts:\n  sans: Inter\n  provider: none\n  local: Inter\ndrawings:\n  persist: .slidev/custom\n---\n\n# A\n");
+		await page.getByTestId("deck-settings-button").click();
+		await page.getByTestId("deck-settings").waitFor();
+		await page.getByTestId("deck-font-sans").fill("Roboto");
+		await page.getByTestId("deck-title").fill("123");
+		await page.getByTestId("deck-drawings").click();
+		await page.getByTestId("deck-save").click();
+		await page.getByTestId("deck-settings").waitFor({ state: "detached" });
+		const doc = await saved();
+		for (const want of ["  sans: Roboto", "  provider: none", "  local: Inter", "  persist: .slidev/custom", "  enabled: false", 'title: "123"'])
+			assert(doc.includes(want), `headmatter should have ${JSON.stringify(want)}: ${doc}`);
+	});
+
+	await check("the dark toggle is off when the deck sets colorSchema", async () => {
+		await open("---\ncolorSchema: light\n---\n\n# A\n");
+		await page.waitForFunction(() => document.querySelector('[data-testid="status-phase"]')?.textContent === "Ready", null, { timeout: 15000 });
+		const toggle = page.getByTestId("slide-dark");
+		const disabled = await toggle.evaluate((el) => el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true" || el.hasAttribute("data-disabled"));
+		assert(disabled, "dark toggle should be disabled");
 	});
 	await context.close();
 }

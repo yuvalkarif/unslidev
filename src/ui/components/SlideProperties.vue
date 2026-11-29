@@ -19,12 +19,12 @@ import { Switch, SwitchThumb } from "@ui-sdk/vue/switch";
 import { Textarea } from "@ui-sdk/vue/textarea";
 import { computed, reactive, ref, watch } from "vue";
 import { TRANSITIONS } from "../layouts.ts";
-import { getFrontmatter, getNotes, type FmValue } from "../slideOps.ts";
-import { slideNo, type SlideInfo } from "../slides.ts";
+import { getFrontmatter, getNotes, type FmPatch } from "../slideOps.ts";
+import { isHidden, slideNo, type SlideInfo } from "../slides.ts";
 import Icon from "./Icon.vue";
 
 const props = defineProps<{ doc: string; index: number; slides: SlideInfo[]; layouts: string[] }>();
-const emit = defineEmits<{ set: [index: number, values: Record<string, FmValue | null>]; notes: [index: number, text: string] }>();
+const emit = defineEmits<{ set: [index: number, patch: FmPatch]; notes: [index: number, text: string] }>();
 const open = defineModel<boolean>("open", { required: true });
 
 const TEXT_KEYS = ["layout", "class", "transition", "background"] as const;
@@ -46,14 +46,17 @@ const editingHere = () => !!document.activeElement?.closest('[data-testid="slide
 function load() {
 	if (!slide.value) return;
 	const fm = getFrontmatter(props.doc, props.index);
-	const str = (k: string) => (typeof fm[k] === "string" ? (fm[k] as string) : "");
+	const str = (k: string) => {
+		const v = fm[k];
+		return typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : "";
+	};
 	const num = (k: string) => {
-		const n = Number.parseFloat(str(k));
+		const n = typeof fm[k] === "number" ? (fm[k] as number) : Number.parseFloat(str(k));
 		return Number.isFinite(n) ? n : null;
 	};
 	for (const k of TEXT_KEYS) fields[k] = str(k);
 	for (const k of NUMBER_KEYS) numbers[k] = num(k);
-	hide.value = /^(true|yes|on)$/i.test(str("hide"));
+	hide.value = isHidden({ frontmatter: fm });
 	notes.value = getNotes(props.doc, props.index);
 	base = { text: { ...fields }, numbers: { ...numbers }, hide: hide.value, notes: notes.value };
 }
@@ -82,13 +85,13 @@ function commitNumber(k: NumberKey, v: number | null) {
 	numbers[k] = v;
 	if (!base || v === base.numbers[k]) return;
 	base.numbers[k] = v;
-	emit("set", props.index, { [k]: v === null ? null : String(v) });
+	emit("set", props.index, { [k]: v });
 }
 function commitHide(v: boolean) {
 	hide.value = v;
 	if (!base || v === base.hide) return;
 	base.hide = v;
-	emit("set", props.index, v ? { hide: "true" } : { hide: null, disabled: null });
+	emit("set", props.index, v ? { hide: true } : { hide: null, disabled: null });
 }
 let notesTimer: ReturnType<typeof setTimeout> | undefined;
 function commitNotes() {
@@ -109,10 +112,6 @@ function onChoose(k: TextKey, value: string, details: { reason: string }) {
 
 const onLayout = (v: string, d: { reason: string }) => onChoose("layout", v, d);
 const onTransition = (v: string, d: { reason: string }) => onChoose("transition", v, d);
-function onNumber(k: NumberKey, v: number | null, d: { reason: string }) {
-	if (d.reason === "input-change") numbers[k] = v;
-	else commitNumber(k, v);
-}
 
 const defaultLayout = computed(() => (first.value ? "cover" : "default"));
 </script>
@@ -185,7 +184,7 @@ const defaultLayout = computed(() => (first.value ? "cover" : "default"));
 				<div class="row">
 					<Field class="field">
 						<FieldLabel class="label">Clicks</FieldLabel>
-						<NumberInput :value="numbers.clicks" :min="0" :step="1" @value-change="(v, d) => onNumber('clicks', v, d)">
+						<NumberInput :value="numbers.clicks" :min="0" :step="1" @value-change="(v) => (numbers.clicks = v)" @value-commit="(v) => commitNumber('clicks', v)">
 							<NumberInputGroup class="num">
 								<NumberInputDecrement aria-label="Fewer clicks" />
 								<NumberInputControl placeholder="auto" data-testid="prop-clicks" />
@@ -195,7 +194,7 @@ const defaultLayout = computed(() => (first.value ? "cover" : "default"));
 					</Field>
 					<Field class="field">
 						<FieldLabel class="label">Zoom</FieldLabel>
-						<NumberInput :value="numbers.zoom" :min="0.1" :max="5" :step="0.1" @value-change="(v, d) => onNumber('zoom', v, d)">
+						<NumberInput :value="numbers.zoom" :min="0.1" :max="5" :step="0.1" @value-change="(v) => (numbers.zoom = v)" @value-commit="(v) => commitNumber('zoom', v)">
 							<NumberInputGroup class="num">
 								<NumberInputDecrement aria-label="Zoom out" />
 								<NumberInputControl placeholder="1" data-testid="prop-zoom" />
@@ -205,7 +204,7 @@ const defaultLayout = computed(() => (first.value ? "cover" : "default"));
 					</Field>
 					<Field class="field">
 						<FieldLabel class="label">Level</FieldLabel>
-						<NumberInput :value="numbers.level" :min="1" :max="6" :step="1" @value-change="(v, d) => onNumber('level', v, d)">
+						<NumberInput :value="numbers.level" :min="1" :max="6" :step="1" @value-change="(v) => (numbers.level = v)" @value-commit="(v) => commitNumber('level', v)">
 							<NumberInputGroup class="num">
 								<NumberInputDecrement aria-label="Lower level" />
 								<NumberInputControl placeholder="1" data-testid="prop-level" />

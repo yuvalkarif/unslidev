@@ -6,7 +6,9 @@
 //     to the next exact "---" line is the slide's frontmatter (for the first
 //     slide: the deck's headmatter);
 //   - "---" inside ``` fences or HTML comments is ignored;
-//   - slides with `hide: true` / `disabled: true` get no route number.
+//   - slides whose `hide` or `disabled` is truthy once parsed as YAML get no
+//     route number (@slidev/parser fs.ts: `if (fm.disabled || fm.hide) return`).
+import { parseDocument } from "yaml";
 
 export interface SlideInfo {
 	/** 0-based index among all parsed slides. */
@@ -23,7 +25,10 @@ export interface SlideInfo {
 	endLine: number;
 	title: string;
 	layout?: string;
-	frontmatter: Record<string, string>;
+	/** The frontmatter as Slidev reads it: YAML 1.2, so `hide: "false"` is the string "false". */
+	frontmatter: Record<string, unknown>;
+	/** Skipped by Slidev: no route, no number. */
+	hidden: boolean;
 	/** Line ranges [from, to] (0-based, inclusive) of the frontmatter block incl. both "---". */
 	frontmatterLines?: [number, number];
 }
@@ -49,18 +54,23 @@ function htmlCommentState(line: string, inComment: boolean): boolean {
 	return inComment;
 }
 
-/** Shallow YAML: top-level `key: value` pairs only (enough for title/layout/hide). */
-function parseShallowYaml(lines: string[]): Record<string, string> {
-	const out: Record<string, string> = {};
-	for (const line of lines) {
-		const m = /^([A-Za-z_][\w-]*)\s*:\s*(.*)$/.exec(line);
-		if (!m) continue;
-		let v = m[2].replace(/\s+#.*$/, "").trim();
-		if (/^(['"]).*\1$/.test(v)) v = v.slice(1, -1);
-		out[m[1]] = v;
+/** A frontmatter block's YAML as @slidev/parser reads it (`parseDocument(raw).toJSON()`), or {} when it isn't a map. */
+export function parseFrontmatter(yaml: string): Record<string, unknown> {
+	if (!yaml.trim()) return {};
+	try {
+		const data: unknown = parseDocument(yaml).toJSON();
+		return data && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : {};
+	} catch {
+		return {};
 	}
-	return out;
 }
+
+/** Slidev's rule: a slide whose `hide` or `disabled` is truthy is left out of the deck. */
+export function isHidden(slide: Pick<SlideInfo, "frontmatter">): boolean {
+	return !!(slide.frontmatter.disabled || slide.frontmatter.hide);
+}
+
+const str = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : undefined);
 
 function stripInline(s: string): string {
 	return s
@@ -72,7 +82,7 @@ function stripInline(s: string): string {
 		.trim();
 }
 
-function titleOf(content: string[], fm: Record<string, string>): string {
+function titleOf(content: string[], fm: Record<string, unknown>): string {
 	let inFence = false;
 	for (const line of content) {
 		if (RE_FENCE.test(line)) {
@@ -83,7 +93,8 @@ function titleOf(content: string[], fm: Record<string, string>): string {
 		const m = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
 		if (m) return stripInline(m[1]);
 	}
-	if (fm.title) return fm.title;
+	const t = str(fm.title);
+	if (t) return t;
 	// No heading: first meaningful text line.
 	inFence = false;
 	for (const line of content) {
@@ -109,7 +120,7 @@ export function parseSlides(markdown: string): SlideInfo[] {
 	const slice = (end: number) => {
 		if (start === end) return;
 		const fmLines = fmRange ? lines.slice(fmRange[0] + 1, fmRange[1]) : [];
-		const frontmatter = parseShallowYaml(fmLines);
+		const frontmatter = parseFrontmatter(fmLines.join("\n"));
 		const content = lines.slice(contentStart, end);
 		const firstText = content.findIndex((l) => l.trim() !== "");
 		// Let the "---" separator line belong to the slide it opens.
@@ -122,8 +133,9 @@ export function parseSlides(markdown: string): SlideInfo[] {
 			bodyLine: firstText < 0 ? Math.min(contentStart, end) : contentStart + firstText,
 			endLine: end,
 			title: titleOf(content, frontmatter),
-			layout: frontmatter.layout,
+			layout: str(frontmatter.layout),
 			frontmatter,
+			hidden: isHidden({ frontmatter }),
 			frontmatterLines: fmRange,
 		});
 		start = end + 1;
@@ -161,8 +173,7 @@ export function parseSlides(markdown: string): SlideInfo[] {
 
 	let no = 0;
 	for (const s of slides) {
-		const hidden = /^(true|yes)$/i.test(s.frontmatter.hide ?? "") || /^(true|yes)$/i.test(s.frontmatter.disabled ?? "");
-		s.no = hidden ? null : ++no;
+		s.no = s.hidden ? null : ++no;
 	}
 	return slides;
 }

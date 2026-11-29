@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isolateHistory } from "@codemirror/commands";
 import { EditorSelection, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { basicSetup } from "codemirror";
@@ -42,6 +43,9 @@ onMounted(() => {
 			}),
 		],
 	});
+	// CodeMirror keeps "\n" line breaks whatever the text had (CRLF); the app's copy must match what's here.
+	const text = view.state.doc.toString();
+	if (text !== props.initial) emit("change", text);
 });
 
 watch(scheme, (s) => view && setEditorScheme(view, s === "dark"));
@@ -71,6 +75,8 @@ defineExpose({
 		view.dispatch({
 			changes: set,
 			userEvent: opts.userEvent ?? "input.slide",
+			// Its own undo step: typing right after doesn't merge into it.
+			annotations: isolateHistory.of("full"),
 			...(at === undefined ? {} : { selection: EditorSelection.cursor(at), effects: EditorView.scrollIntoView(at, { y: "center" }) }),
 		});
 		if (opts.focus) view.focus();
@@ -84,6 +90,7 @@ defineExpose({
 			selection: EditorSelection.cursor(from + cursor),
 			scrollIntoView: true,
 			userEvent: "input.snippet",
+			annotations: isolateHistory.of("full"),
 		});
 		view.focus();
 	},

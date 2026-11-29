@@ -6,12 +6,12 @@ import Icon from "./Icon.vue";
 import IconButton from "./IconButton.vue";
 import type { ClickState } from "./SlidePreview.vue";
 
-const props = defineProps<{ state: ClickState; ready: boolean }>();
+const props = defineProps<{ state: ClickState; ready: boolean; forcedScheme?: "light" | "dark" | null }>();
 const emit = defineEmits<{ next: []; prev: []; dark: [dark: boolean]; export: [] }>();
 
 const counter = computed(() => (props.state.total ? `click ${props.state.clicks}/${props.state.total}` : "no clicks"));
 const dark = computed({
-	get: () => props.state.dark ?? false,
+	get: () => (props.forcedScheme ? props.forcedScheme === "dark" : (props.state.dark ?? false)),
 	set: (v: boolean) => emit("dark", v),
 });
 </script>
@@ -28,8 +28,8 @@ const dark = computed({
 				v-model:pressed="dark"
 				class="btn icon muted small"
 				aria-label="Dark slides"
-				:title="dark ? 'Slides in dark mode' : 'Slides in light mode'"
-				:disabled="!ready"
+				:title="forcedScheme ? `The deck sets colorSchema: ${forcedScheme}` : dark ? 'Slides in dark mode' : 'Slides in light mode'"
+				:disabled="!ready || !!forcedScheme"
 				data-testid="slide-dark"
 			>
 				<Icon :name="dark ? 'moon' : 'sun'" />

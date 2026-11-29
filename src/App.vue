@@ -4,7 +4,7 @@ import { OverlayHost } from "@ui-sdk/vue/overlays";
 import { createResizableController, Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/vue/resizable";
 import { useShortcut } from "@ui-sdk/vue/shortcuts";
 import { Toast, ToastClose, ToastDescription, ToastRegion, ToastTitle } from "@ui-sdk/vue/toast";
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, shallowRef, watch } from "vue";
 import BootPanel from "./ui/components/BootPanel.vue";
 import CodeEditor from "./ui/components/CodeEditor.vue";
 import CommandPalette, { type PaletteAction } from "./ui/components/CommandPalette.vue";
@@ -23,6 +23,8 @@ import { useGuestSession, type SyncState } from "./ui/composables/useGuestSessio
 import { SLIDE_SHORTCUTS, useSlideActions } from "./ui/composables/useSlideActions.ts";
 import { useToast } from "./ui/composables/useToast.ts";
 import { BUILTIN_LAYOUTS } from "./ui/layouts.ts";
+import { createSlideIds } from "./ui/outline/ids.ts";
+import { slideKeys } from "./ui/outline/keys.ts";
 import { setFrontmatterMany, setHeadmatterMany, setNotes } from "./ui/slideOps.ts";
 import { PHASE_LABEL } from "./ui/phases.ts";
 import { setTheme, THEME_CHOICES, themeChoice } from "./ui/themes.ts";
@@ -66,8 +68,22 @@ const editingNo = ref(1);
 const editingIndex = ref(0);
 const cursor = ref({ line: 1, col: 1 });
 
+const slideIds = createSlideIds();
+const ids = shallowRef<string[]>([]);
+const refreshIds = () => (ids.value = slideIds.update(slideKeys(doc.value, slides.value)));
+watch(slides, refreshIds, { flush: "sync", immediate: true });
+
 const currentSlide = computed(() => numbered.value.find((s) => s.no === currentNo.value));
-const deckTitle = computed(() => slides.value[0]?.frontmatter.title || slides.value[0]?.title || "slides");
+const headmatter = computed(() => slides.value[0]?.frontmatter ?? {});
+const deckTitle = computed(() => {
+	const t = headmatter.value.title;
+	return (typeof t === "string" || typeof t === "number" ? String(t) : "") || slides.value[0]?.title || "slides";
+});
+// Slidev ignores the color-schema message when the deck sets light or dark.
+const forcedScheme = computed(() => {
+	const c = headmatter.value.colorSchema;
+	return c === "light" || c === "dark" ? c : null;
+});
 watch(deckTitle, (t) => (document.title = `${t} · unslidev`), { immediate: true });
 
 const vertical = createResizableController();
@@ -113,7 +129,7 @@ function onCursorLine(line: number) {
 	}, 220);
 }
 
-const slideActions = useSlideActions({ doc, slides, editor, activeIndex: editingIndex });
+const slideActions = useSlideActions({ slides, editor, activeIndex: editingIndex, ids: { permute: slideIds.permute, refresh: refreshIds } });
 const { propertiesOpen, propertiesIndex, deckOpen } = slideActions;
 watch(editingIndex, (i) => (propertiesIndex.value = i));
 
@@ -191,7 +207,7 @@ function run(action: string) {
 		case "click-prev":
 			return preview.value?.prev();
 		case "slide-dark":
-			return preview.value?.setDark(!clickState.value.dark);
+			return forcedScheme.value ? undefined : preview.value?.setDark(!clickState.value.dark);
 		case "export":
 			return openGuest("/export");
 		case "present":
@@ -267,7 +283,7 @@ const paletteActions = computed<PaletteAction[]>(() => [
 		label: clickState.value.dark ? "Show the slides in light mode" : "Show the slides in dark mode",
 		icon: clickState.value.dark ? "sun" : "moon",
 		group: "Present",
-		disabled: !ready.value,
+		disabled: !ready.value || !!forcedScheme.value,
 		keywords: ["color", "schema", "dark", "light"],
 	},
 	{ value: "next", label: "Next slide", icon: "chevronRight", group: "Navigate", shortcut: SHORTCUTS.next },
@@ -390,7 +406,7 @@ onMounted(() => {
 						</header>
 						<SlideOutline
 							:slides="slides"
-							:doc="doc"
+							:ids="ids"
 							:current="currentNo"
 							:editing="editingNo"
 							:shortcuts="SLIDE_SHORTCUTS"
@@ -442,6 +458,7 @@ onMounted(() => {
 							<PreviewControls
 								:state="clickState"
 								:ready="ready"
+								:forced-scheme="forcedScheme"
 								@next="run('click-next')"
 								@prev="run('click-prev')"
 								@dark="(d) => preview?.setDark(d)"
