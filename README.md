@@ -36,8 +36,9 @@ The preview pane shows that dev server. Vite's hot reload, Slidev's layouts,
 - **Slidev image.** `image/build.sh` builds `public/images/slidev.erofs`, a
   zstd-compressed erofs image. It holds Node.js for `linux-arm64-musl`,
   Alpine's `libstdc++` and `libgcc`, and `node_modules` for `@slidev/cli`
-  and a few official themes. The host installs those modules with
-  `npm --os=linux --cpu=arm64 --libc=musl`. `image/patch.mjs` then trims
+  and a few official themes. The host installs those modules from
+  `image/app/package-lock.json` with
+  `npm ci --os=linux --cpu=arm64 --libc=musl`. `image/patch.mjs` then trims
   Slidev's startup (twoslash off by default, the MCP server and Babel
   loaded on first use, no Vue devtools) and has Vite pre-bundle the page's
   dependencies. The build also deletes files nothing reads, such as source

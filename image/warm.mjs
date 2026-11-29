@@ -77,17 +77,19 @@ try {
 
 	/** Fetch the page and every module it imports, statically or dynamically, as a browser would. */
 	async function crawl() {
-		const html = (await get(BASE)).text;
-		const seen = new Set();
-		const queue = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)].map((m) => m[1]);
-		let failed = 0;
+		const page = await get(BASE);
+		const entries = [...page.text.matchAll(/<script[^>]+src="([^"]+)"/g)].map((m) => m[1]);
+		if (page.status !== 200 || !entries.some((u) => u.endsWith("/main.ts"))) throw new Error(`the page (${page.status}) has no client entry (main.ts):\n${page.text.slice(0, 2000)}`);
+		const seen = new Set(entries);
+		const queue = [...entries];
+		const failed = [];
 		const IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*)["']([^"']+)["']/g;
 		const next = async () => {
 			for (;;) {
 				const u = queue.shift();
 				if (u === undefined) return;
 				const r = await get(u);
-				if (r.status >= 400) { failed++; continue; }
+				if (r.status >= 400) { failed.push(`${r.status} ${u}`); continue; }
 				// Pre-bundled deps (shiki's hundreds of language chunks among them) import only each other.
 				if (u.includes("/node_modules/.vite/deps/")) continue;
 				if (!/javascript/.test(r.type)) continue;
@@ -106,11 +108,28 @@ try {
 		for (let round = 0; queue.length; round++) await Promise.all(Array.from({ length: 8 }, next));
 		return { modules: seen.size, failed };
 	}
-	let c = await crawl();
-	say(`crawled ${c.modules} modules (${c.failed} failed)`);
-	await new Promise((r) => setTimeout(r, 5000)); // a re-optimization the crawl set off
-	c = await crawl();
-	say(`crawled again: ${c.modules} modules (${c.failed} failed)`);
+	const optimizations = async () => ((await sh("cat /tmp/slidev.log")).stdout.match(/optimiz/gi) ?? []).length;
+	/**
+	 * Crawl until a crawl loads every module (the client entry among them) and sets off no
+	 * re-optimization of Vite's deps. A module that fails while the deps are re-optimized
+	 * (504 Outdated Optimize Dep) loads on a later crawl; one that still fails after a few
+	 * fails the build, so a broken image is not packed.
+	 */
+	async function settle(label) {
+		for (let attempt = 1; ; attempt++) {
+			const before = await optimizations();
+			const c = await crawl();
+			const reoptimized = (await optimizations()) > before;
+			say(`${label}: crawled ${c.modules} modules (${c.failed.length} failed${reoptimized ? ", deps re-optimized" : ""})`);
+			if (!c.failed.length && !reoptimized) return;
+			if (attempt === 5) {
+				const log = (await sh("tail -n 40 /tmp/slidev.log")).stdout;
+				throw new Error(`${label}: modules still fail after ${attempt} crawls:\n${c.failed.slice(0, 20).join("\n")}\n--- slidev.log\n${log}`);
+			}
+			await new Promise((r) => setTimeout(r, 5000)); // let the optimizer finish and the page reload
+		}
+	}
+	await settle("default");
 
 	// Each other theme: Slidev restarts in the same process (theme change), loads the theme's
 	// setup and UnoCSS config (jiti's cache, Node's compile cache), and its page may import
@@ -125,8 +144,7 @@ try {
 			if (i > 600) throw new Error(`Slidev did not restart with ${theme}`);
 			await new Promise((r) => setTimeout(r, 500));
 		}
-		c = await crawl();
-		say(`theme ${theme}: crawled ${c.modules} modules (${c.failed} failed)`);
+		await settle(`theme ${theme}`);
 	}
 	const log = (await sh("cat /tmp/slidev.log")).stdout;
 	console.error(log.split("\n").filter((l) => /optimiz|error|warn/i.test(l)).slice(-15).join("\n"));

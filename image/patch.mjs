@@ -11,14 +11,20 @@
 //
 // 1. twoslash defaults to false (Slidev's default is true). Its transformer
 //    loads TypeScript and @shikijs/vitepress-twoslash on start (7.6 s in the
-//    guest). A deck with `twoslash: true` in its headmatter still gets it.
+//    guest). A deck with `twoslash: true` in its headmatter still gets it,
+//    and `twoslash` joins the config fields Slidev restarts its server on
+//    (upstream it never needs to: it is always on), so turning it on in a
+//    running deck takes effect.
 // 2. The MCP server (@modelcontextprotocol/*, zod) is imported when /__mcp is
 //    first requested instead of statically (2.5 s in the guest).
 // 3. @vitejs/plugin-vue-jsx loads Babel when it first transforms a .jsx/.tsx
 //    file instead of at startup.
 // 4. @vue/devtools-api is a no-op stub, so vue-router (the only importer)
 //    does not pull @vue/devtools-kit (900 KB) into the page. Vue devtools
-//    cannot attach to the guest's preview anyway.
+//    cannot attach to the guest's preview anyway. The stub's package.json
+//    declares no dependencies: Monaco's type loader follows a package's
+//    `dependencies` (vue-router -> devtools-api -> kit), and a declared
+//    package that is gone answers 500.
 // 5. Pre-bundling: Slidev excludes vue, vue-router, @vueuse/*, @unhead/vue,
 //    floating-vue, fuse.js, shiki and a few more from optimizeDeps, so the
 //    page fetches them (and their dependencies, like popmotion and unhead) as
@@ -26,14 +32,17 @@
 //    `vue` is aliased by bare name to its full build (Slidev's alias is an
 //    absolute path, which Vite never maps to the pre-bundle, and that would
 //    load a second Vue next to the one the pre-bundled deps share).
+//    @shikijs/monaco moves with shiki: left out, it loads its own copy of
+//    @shikijs/vscode-textmate next to the pre-bundled one, and Monaco's
+//    highlighting throws ("reading 'compileAG'").
 // 6. server.warmup transforms Slidev's client entry and its static imports
 //    as soon as the server listens, while the page is still on its way.
-// 7. jiti (Slidev loads the client's and theme's setup files and configs
-//    with it) keeps its transpile cache in node_modules/.cache/jiti next to
-//    the importing file, else in /tmp/jiti. For Slidev's dist chunk that is
-//    /tmp, which the warm-up does not keep: fall back to the working
-//    directory's node_modules (/work/node_modules) before /tmp. (4.2 s of
-//    Slidev's start in the guest goes to jiti without it.)
+// 7. jiti (Slidev loads the client's and theme's setup files with it) keeps
+//    its transpile cache in node_modules/.cache/jiti next to the importing
+//    file, else in /tmp/jiti. For Slidev's dist chunk that is /tmp, which
+//    the warm-up does not keep: Slidev's createJiti call gets fsCache in the
+//    working directory's node_modules (/work/node_modules) instead. (4.2 s
+//    of Slidev's start in the guest goes to jiti without it.)
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -61,12 +70,13 @@ function chunk(dir, prefix) {
 
 // 1. twoslash off by default.
 patch(join(nm, "@slidev/parser/dist/core.mjs"), [["\t\ttwoslash: true,\n", "\t\ttwoslash: false,\n"]]);
+patch(join(nm, "@slidev/cli/dist/cli.mjs"), [["\t\"seoMeta\"\n];\nconst FILES_CHANGE_RESTART", "\t\"seoMeta\",\n\t\"twoslash\"\n];\nconst FILES_CHANGE_RESTART"]]);
 
 // 2 and 5: Slidev's server chunk.
 const dist = join(nm, "@slidev/cli/dist");
 const serve = chunk(dist, "serve-");
 const MOVE = [
-	"@antfu/utils", "@shikijs/magic-move/vue", "@slidev/rough-notation", "@unhead/vue",
+	"@antfu/utils", "@shikijs/magic-move/vue", "@shikijs/monaco", "@slidev/rough-notation", "@unhead/vue",
 	"@vueuse/core", "@vueuse/math", "@vueuse/motion", "@vueuse/shared",
 	"drauu", "floating-vue", "fuse.js", "shiki", "shiki/core", "vue-router", "vue",
 ];
@@ -103,6 +113,11 @@ patch(serve, [
 		`resolveViteConfigs(options, { optimizeDeps: { entries: [join(options.clientRoot, "main.ts")] } }, viteConfig`,
 		`resolveViteConfigs(options, { optimizeDeps: { entries: [join(options.clientRoot, "main.ts")] }, server: { warmup: { clientFiles: [join(options.clientRoot, "main.ts")] } } }, viteConfig`,
 	],
+	// 7. jiti's cache in /work, so the warm-up bakes it.
+	[
+		`createJiti(fileURLToPath(import.meta.url), { moduleCache: false })`,
+		`createJiti(fileURLToPath(import.meta.url), { moduleCache: false, fsCache: join(process.cwd(), "node_modules/.cache/jiti") })`,
+	],
 	[
 		`find: "vue",\n\t\t\t\t\t\t\treplacement: await resolveImportPath("vue/dist/vue.esm-bundler.js", true)`,
 		`find: /^vue$/,\n\t\t\t\t\t\t\treplacement: "vue/dist/vue.esm-bundler.js"`,
@@ -122,12 +137,6 @@ patch(jsx, [
 	[`if (filter(id) || filter(filepath)) {\n`, `if (filter(id) || filter(filepath)) {\n\t\t\t\t\tawait loadBabel();\n`],
 ]);
 
-// 7. jiti's cache in /work, so the warm-up bakes it.
-patch(join(nm, "jiti/dist/jiti.cjs"), [[
-	`if(i&&(0,$e.existsSync)(i))return pathe_M_eThtNZ_join(i,".cache/jiti");`,
-	`if(i&&(0,$e.existsSync)(i))return pathe_M_eThtNZ_join(i,".cache/jiti");{const c=pathe_M_eThtNZ_resolve(process.cwd(),"node_modules");if((0,$e.existsSync)(c))return pathe_M_eThtNZ_join(c,".cache/jiti")}`,
-]]);
-
 // 4. Vue devtools: a stub API, and no kit.
 const STUB = "addCustomCommand addCustomTab onDevToolsClientConnected onDevToolsConnected removeCustomCommand setupDevToolsPlugin setupDevtoolsPlugin".split(" ");
 const api = join(nm, "@vue/devtools-api/dist");
@@ -138,11 +147,16 @@ for (const f of readdirSync(api)) rmSync(join(api, f));
 for (const f of ["index.js", "index-node.js"]) writeFileSync(join(api, f), esm);
 for (const f of ["index.cjs", "index-node.cjs"]) writeFileSync(join(api, f), cjs);
 writeFileSync(join(api, "index.d.ts"), STUB.map((n) => `export declare function ${n}(...args: any[]): void;`).join("\n") + "\n");
+// Its package.json says what the stub is: no dependencies (the kit is gone), and types.
+const apiPkg = join(api, "../package.json");
+const { name, version, type, license } = JSON.parse(readFileSync(apiPkg, "utf8"));
+const exports = { ".": { types: "./dist/index.d.ts", node: { import: "./dist/index-node.js", require: "./dist/index-node.cjs" }, import: "./dist/index.js", require: "./dist/index.cjs" } };
+writeFileSync(apiPkg, JSON.stringify({ name, version, type, license, sideEffects: false, exports, main: "./dist/index.cjs", module: "./dist/index.js", types: "./dist/index.d.ts" }, null, 2) + "\n");
 rmSync(join(nm, "@vue/devtools-kit"), { recursive: true, force: true });
 console.error("stubbed @vue/devtools-api, removed @vue/devtools-kit");
 
 // Every patched module must still parse.
-for (const f of [serve, stdio, jsx, join(nm, "@slidev/parser/dist/core.mjs"), join(nm, "jiti/dist/jiti.cjs")]) {
+for (const f of [serve, stdio, jsx, join(nm, "@slidev/parser/dist/core.mjs"), join(nm, "@slidev/cli/dist/cli.mjs")]) {
 	const { status, stderr } = (await import("node:child_process")).spawnSync(process.execPath, ["--check", f], { encoding: "utf8" });
 	if (status !== 0) throw new Error(`${f} does not parse after patching:\n${stderr}`);
 }
