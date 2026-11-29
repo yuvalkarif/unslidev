@@ -3,14 +3,22 @@
 // blob: page per previewUrl() that renders the slides roughly and speaks the
 // same embed protocol as Slidev (postMessage {target:"slidev", type:"navigate"}
 // in, {target:"slidev", navState} out, plus window.__slidev__.nav).
-import type { GuestPhase, GuestStatus, SlidevGuest } from "./types.ts";
+import { sha256Hex, toBytes } from "../project/hash.ts";
+import { ENTRY, IMAGE_FILES, projectPath, within } from "../project/paths.ts";
+import type { GuestFileChange, GuestPhase, GuestStatus, GuestTerminal, SlidevGuest } from "./types.ts";
 
 declare global {
 	interface Window {
 		__mockWrites?: number;
 		__mockLastWrite?: string;
+		/** The mock guest's /work: path -> bytes. */
+		__mockFs?: Map<string, Uint8Array>;
+		/** Change a file as if something in the guest had (Slidev's side editor, a shell): the page hears of it. */
+		__mockGuestWrite?: (path: string, text: string | null) => void;
 	}
 }
+
+const MOCK_PACKAGE = JSON.stringify({ name: "unslidev-guest", private: true, type: "module", dependencies: { "@slidev/cli": "53.1.0" } }, null, 2) + "\n";
 
 const CHANNEL = "unslidev-mock";
 
@@ -113,9 +121,26 @@ export function createMockGuest(): SlidevGuest {
 	let status: GuestStatus = { phase: "idle", message: "Not started", elapsedMs: 0 };
 	let timers: ReturnType<typeof setTimeout>[] = [];
 	window.__mockWrites = 0;
+	const fs = new Map<string, Uint8Array>([["package.json", toBytes(MOCK_PACKAGE)]]);
+	window.__mockFs = fs;
+	const changeSubs = new Set<(c: GuestFileChange[]) => void>();
+	let up = false;
+	const tick = () => new Promise((r) => setTimeout(r, 30));
+	const slidesChanged = () => {
+		markdown = new TextDecoder().decode(fs.get(ENTRY) ?? new Uint8Array());
+		channel.postMessage({ type: "slides", markdown });
+	};
+	window.__mockGuestWrite = (path, text) => {
+		const p = projectPath(path);
+		if (text === null) fs.delete(p);
+		else fs.set(p, toBytes(text));
+		if (p === ENTRY) slidesChanged();
+		const change = { path: p, bytes: text === null ? null : toBytes(text) };
+		for (const cb of changeSubs) cb([change]);
+	};
 
-	const set = (phase: GuestPhase, message: string, progress?: number) => {
-		status = { phase, message, progress, elapsedMs: t0 ? Math.round(performance.now() - t0) : 0 };
+	const set = (phase: GuestPhase, message: string, progress?: number, restarting?: boolean) => {
+		status = { phase, message, progress, restarting, elapsedMs: t0 ? Math.round(performance.now() - t0) : 0 };
 		for (const cb of statusSubs) cb(status);
 	};
 	const log = (text: string) => {
@@ -135,8 +160,10 @@ export function createMockGuest(): SlidevGuest {
 			logSubs.add(cb);
 			return () => logSubs.delete(cb);
 		},
-		start(md) {
+		start(md, files) {
 			markdown = md;
+			for (const [p, b] of files ?? []) fs.set(p, b);
+			fs.set(ENTRY, toBytes(md));
 			t0 = performance.now();
 			return new Promise<void>((resolve) => {
 				set("checking", "Checking browser support");
@@ -149,12 +176,24 @@ export function createMockGuest(): SlidevGuest {
 				at(2800, () => set("starting", "Starting slidev dev server"));
 				START_LOG.forEach((l, i) => at(3000 + i * 120, () => log(l + "\n")));
 				at(4800, () => {
+					up = true;
 					set("ready", "Slidev dev server is ready");
 					resolve();
 				});
 			});
 		},
-		async writeSlides(md) {
+		writeSlides(md) {
+			return this.writeFile(ENTRY, md);
+		},
+		async writeFile(path, data) {
+			const p = projectPath(path);
+			fs.set(p, toBytes(data));
+			if (p !== ENTRY) {
+				await tick();
+				log(`[vite] (client) hmr update /${p}\n`);
+				return;
+			}
+			const md = new TextDecoder().decode(fs.get(p));
 			markdown = md;
 			window.__mockWrites = (window.__mockWrites ?? 0) + 1;
 			window.__mockLastWrite = md;
@@ -168,7 +207,85 @@ export function createMockGuest(): SlidevGuest {
 		async exec(cmd) {
 			return { stdout: `mock: ${cmd}\n`, stderr: "", exitCode: 0 };
 		},
+		async listFiles() {
+			await tick();
+			return Promise.all([...fs].map(async ([path, b]) => ({ path, size: b.length, hash: await sha256Hex(b) })));
+		},
+		async readFile(path) {
+			const b = fs.get(projectPath(path));
+			if (!b) throw new Error(`reading ${path}: no such file`);
+			return b;
+		},
+		async remove(path) {
+			const p = projectPath(path);
+			for (const k of [...fs.keys()]) if (within(k, p)) fs.delete(k);
+			await tick();
+		},
+		async rename(from, to) {
+			const a = projectPath(from), b = projectPath(to);
+			for (const [k, v] of [...fs]) if (within(k, a)) { fs.delete(k); fs.set(b + k.slice(a.length), v); }
+			await tick();
+			if (b === ENTRY || a === ENTRY) slidesChanged();
+		},
+		async mkdir() {
+			await tick();
+		},
+		async syncProject(files) {
+			const written: string[] = [], removed: string[] = [];
+			for (const [p, b] of files) {
+				const old = fs.get(p);
+				if (!old || (await sha256Hex(old)) !== (await sha256Hex(b))) { fs.set(p, b); written.push(p); }
+			}
+			for (const p of [...fs.keys()]) if (!files.has(p) && !(IMAGE_FILES as readonly string[]).includes(p)) { fs.delete(p); removed.push(p); }
+			const kept = new Map([...fs].filter(([p]) => !files.has(p)));
+			if (up) slidesChanged();
+			return { written, removed, kept };
+		},
+		onFileChange(cb) {
+			changeSubs.add(cb);
+			// The image's own files reach the page as changes, as the real guest's first sync does.
+			at(4900, () => cb([...fs].filter(([p]) => (IMAGE_FILES as readonly string[]).includes(p)).map(([path, bytes]) => ({ path, bytes }))));
+			return () => changeSubs.delete(cb);
+		},
+		async pollFiles() {},
+		async openTerminal(): Promise<GuestTerminal> {
+			let push: (b: Uint8Array) => void = () => {};
+			let end: () => void = () => {};
+			const enc = new TextEncoder();
+			const output = new ReadableStream<Uint8Array>({ start(c) { push = (b) => c.enqueue(b); end = () => c.close(); } });
+			let line = "";
+			let finish: (v: unknown) => void = () => {};
+			const ended = new Promise((r) => (finish = r));
+			queueMicrotask(() => push(enc.encode("mock shell (no VM)\r\n/work # ")));
+			return {
+				output,
+				async write(d) {
+					for (const ch of typeof d === "string" ? d : new TextDecoder().decode(d)) {
+						if (ch === "\r") {
+							const cmd = line.trim();
+							line = "";
+							const out = cmd === "ls" ? [...new Set([...fs.keys()].map((p) => p.split("/")[0]))].join("  ") : cmd ? `mock: ${cmd}` : "";
+							push(enc.encode(`\r\n${out ? `${out}\r\n` : ""}/work # `));
+						} else if (ch === "\x7f") {
+							if (line) { line = line.slice(0, -1); push(enc.encode("\b \b")); }
+						} else {
+							line += ch;
+							push(enc.encode(ch));
+						}
+					}
+				},
+				resize() {},
+				async close() { end(); finish({ type: "closed" }); },
+				ended,
+			};
+		},
+		async restartSlidev() {
+			set("ready", "Slidev is restarting", undefined, true);
+			await new Promise((r) => setTimeout(r, 800));
+			set("ready", "Slidev dev server is ready");
+		},
 		async stop() {
+			up = false;
 			timers.forEach(clearTimeout);
 			timers = [];
 			set("idle", "Stopped");

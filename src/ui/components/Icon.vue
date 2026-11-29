@@ -33,6 +33,13 @@ const PATHS = {
 	command: "M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z",
 	slides: "M4 5h16v11H4zM8 20h8M12 16v4",
 	branch: "M6 4v12M18 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM6 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM18 8c0 5-6 4-12 8",
+	folder: "M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z",
+	filePlus: "M6 3h8l4 4v14H6zM14 3v4h4M12 11v6M9 14h6",
+	folderPlus: "M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM12 10v6M9 13h6",
+	upload: "M12 16V5M7 10l5-5 5 5M5 20h14",
+	pencil: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
+	image: "M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15 9h.01",
+	archive: "M4 4h16v4H4zM5 8v12h14V8M10 12h4",
 } as const;
 
 export type IconName = keyof typeof PATHS;

@@ -3,8 +3,17 @@ import { confirm } from "@ui-sdk/vue/alert-dialog";
 import { OverlayHost } from "@ui-sdk/vue/overlays";
 import { createResizableController, Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/vue/resizable";
 import { useShortcut } from "@ui-sdk/vue/shortcuts";
+import { createFileInputController, FileInput } from "@ui-sdk/vue/file-input";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/vue/tabs";
 import { Toast, ToastClose, ToastDescription, ToastRegion, ToastTitle } from "@ui-sdk/vue/toast";
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { ENTRY, extName } from "./project/paths.ts";
+import FileTabs from "./ui/components/FileTabs.vue";
+import FileTree from "./ui/components/FileTree.vue";
+import PromptDialog from "./ui/components/PromptDialog.vue";
+import TerminalPanel from "./ui/components/TerminalPanel.vue";
+import { useProject } from "./ui/composables/useProject.ts";
+import { projectActions } from "./ui/projectActions.ts";
 import BootPanel from "./ui/components/BootPanel.vue";
 import CodeEditor from "./ui/components/CodeEditor.vue";
 import CommandPalette, { type PaletteAction } from "./ui/components/CommandPalette.vue";
@@ -24,34 +33,71 @@ import sample from "./ui/sample.md?raw";
 import { parseSlides, slideAtLine, slideNo, type SlideInfo } from "./ui/slides.ts";
 
 const mock = new URLSearchParams(location.search).has("mock");
-const STORE_KEY = "unslidev:slides.md";
 
-function load(key: string): string | null {
-	try {
-		return localStorage.getItem(key);
-	} catch {
-		return null;
-	}
-}
-function store(key: string, value: string) {
-	try {
-		localStorage.setItem(key, value);
-	} catch {
-		/* storage full or blocked: editing still works */
-	}
-}
-
-const initial = load(STORE_KEY) ?? sample;
-const doc = ref(initial);
+// The deck lives in the project store (src/project/store.ts), loaded before the editor mounts.
+const initial = ref(sample);
+const doc = ref(sample);
 const slides = computed(() => parseSlides(doc.value));
 const numbered = computed(() => slides.value.filter((s) => s.no !== null));
 const total = computed(() => numbered.value.length);
 
-const session = useGuestSession({ mock });
+const session = useGuestSession({ mock, onGuest: (g) => project.watchGuest(g) });
 const { status, ready, busy, elapsedMs, sync } = session;
 const { show: showToast } = useToast();
 
 const editor = ref<InstanceType<typeof CodeEditor>>();
+const project = useProject(session, {
+	external: (path, text) => {
+		if (path === ENTRY) doc.value = text;
+		editor.value?.setText(path, text);
+	},
+	closed: (path) => editor.value?.closeFile(path),
+	renamed: (from, to) => editor.value?.renameFile(from, to),
+	notice: (m) => showToast(m, { type: "error" }),
+});
+const activeFile = project.active;
+const files = projectActions(project, (t, o) => showToast(t, o), openFile);
+const activeIsText = computed(() => project.isText(activeFile.value));
+const activeImage = computed(() => {
+	if (activeIsText.value) return null;
+	const f = project.files.value.get(activeFile.value);
+	const mime: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", ico: "image/x-icon", bmp: "image/bmp" };
+	const type = mime[extName(activeFile.value)];
+	return f && type ? URL.createObjectURL(new Blob([f.bytes as Uint8Array<ArrayBuffer>], { type })) : null;
+});
+watch(activeImage, (_, old) => old && URL.revokeObjectURL(old));
+
+function openFile(path: string, focus = false) {
+	project.openTab(path);
+	if (focus) requestAnimationFrame(() => editor.value?.focus());
+}
+watch(activeFile, (path) => {
+	if (project.isText(path)) editor.value?.openFile(path, project.text(path) ?? "");
+});
+
+const loaded = ref(false);
+const RAIL_KEY = "unslidev:rail";
+const railTab = ref<"files" | "outline">((() => {
+	try {
+		return localStorage.getItem(RAIL_KEY) === "files" ? "files" : "outline";
+	} catch {
+		return "outline";
+	}
+})());
+watch(railTab, (t) => {
+	try {
+		localStorage.setItem(RAIL_KEY, t);
+	} catch {
+		/* blocked */
+	}
+});
+const bottomTab = ref<"console" | "terminal">("console");
+const zipInput = createFileInputController();
+function onZip(list: File[]) {
+	const f = list[0];
+	zipInput.clear();
+	if (f) void files.importZip(f);
+}
 const preview = ref<InstanceType<typeof SlidePreview>>();
 
 const currentNo = ref(1);
@@ -84,14 +130,14 @@ function setOutline(open: boolean) {
 	outlineOpen.value = open;
 }
 
-function onChange(text: string) {
-	doc.value = text;
-	store(STORE_KEY, text);
-	session.schedule(text);
+function onChange(text: string, path: string) {
+	if (path === ENTRY) doc.value = text;
+	project.edit(path, text);
 }
 
 let cursorTimer: ReturnType<typeof setTimeout> | undefined;
 function onCursorLine(line: number) {
+	if (activeFile.value !== ENTRY) return;
 	const s = slideAtLine(slides.value, line);
 	if (!s || s.no === null) return;
 	editingNo.value = s.no;
@@ -108,6 +154,10 @@ function goTo(no: number) {
 	preview.value?.navigate(n);
 }
 function revealSlide(s: SlideInfo, focus: boolean) {
+	if (activeFile.value !== ENTRY) {
+		openFile(ENTRY);
+		editor.value?.openFile(ENTRY, doc.value);
+	}
 	if (s.no !== null) goTo(s.no);
 	editor.value?.revealLine(s.bodyLine < s.endLine ? s.bodyLine : s.startLine, focus);
 }
@@ -140,12 +190,13 @@ async function reset() {
 		confirmLabel: "Reset deck",
 	});
 	if (!yes) return;
+	openFile(ENTRY);
+	editor.value?.openFile(ENTRY, doc.value);
 	editor.value?.replaceAll(sample);
 	showToast("Reset to the sample deck", { description: "Undo with Ctrl+Z in the editor.", type: "info" });
 	goTo(1);
 }
 async function save() {
-	store(STORE_KEY, doc.value);
 	await session.flush();
 	showToast(ready.value ? "Saved and synced to the VM" : "Saved locally", {
 		description: ready.value ? undefined : "It syncs as soon as the VM is up.",
@@ -195,7 +246,39 @@ function run(action: string) {
 		case "focus-editor":
 			return editor.value?.focus();
 		case "retry":
-			return void session.boot(doc.value);
+			return void session.boot(doc.value, project.extraFiles());
+		case "files":
+			setOutline(true);
+			railTab.value = "files";
+			return;
+		case "new-file":
+			return void files.createFile();
+		case "export-zip":
+			return void files.exportZip();
+		case "import-zip":
+			return void zipInput.open();
+		case "import-url":
+			return void files.importUrl();
+		case "terminal":
+			setConsole(true);
+			bottomTab.value = "terminal";
+			return;
+		case "restart":
+			return void restartSlidev();
+		case "close-tab":
+			if (activeFile.value !== ENTRY) project.closeTab(activeFile.value);
+			return;
+	}
+}
+
+async function restartSlidev() {
+	const g = session.guest.value;
+	if (!g || !ready.value) return;
+	try {
+		await g.restartSlidev();
+		preview.value?.reload();
+	} catch (e) {
+		showToast("Couldn't restart Slidev", { description: e instanceof Error ? e.message : String(e), type: "error" });
 	}
 }
 
@@ -208,6 +291,7 @@ const SHORTCUTS = {
 	prev: "alt+pageup",
 	present: "mod+shift+enter",
 	shortcuts: "shift+?",
+	"close-tab": "alt+w",
 } as const;
 for (const [action, keys] of Object.entries(SHORTCUTS)) useShortcut(keys, () => run(action), { description: action });
 
@@ -222,12 +306,19 @@ const paletteActions = computed<PaletteAction[]>(() => [
 	{ value: "last", label: "Last slide", icon: "chevronDown", group: "Navigate" },
 	{ value: "focus-editor", label: "Focus the editor", icon: "file", group: "Navigate" },
 	{ value: "save", label: "Save and sync", icon: "save", group: "File", shortcut: SHORTCUTS.save },
+	{ value: "new-file", label: "New file…", icon: "filePlus", group: "File", keywords: ["component", "layout", "create"] },
+	{ value: "files", label: "Show project files", icon: "folder", group: "File", keywords: ["tree", "explorer"] },
+	{ value: "export-zip", label: "Export project as zip", icon: "archive", group: "File", keywords: ["download", "backup"] },
+	{ value: "import-zip", label: "Import project from zip…", icon: "upload", group: "File", keywords: ["open", "load"] },
+	{ value: "import-url", label: "Import from GitHub or a gist…", icon: "branch", group: "File", keywords: ["repo", "url", "clone"] },
 	{ value: "download", label: "Download slides.md", icon: "download", group: "File" },
 	{ value: "copy", label: "Copy markdown", icon: "copy", group: "File", keywords: ["clipboard"] },
 	{ value: "reset", label: "Reset to the sample deck…", icon: "trash", group: "File", keywords: ["clear", "new"] },
 	{ value: "outline", label: outlineOpen.value ? "Hide slide outline" : "Show slide outline", icon: "sidebar", group: "View", shortcut: SHORTCUTS.outline, keywords: ["sidebar"] },
 	{ value: "console", label: consoleOpen.value ? "Hide guest console" : "Show guest console", icon: "panelBottom", group: "View", shortcut: SHORTCUTS.console, keywords: ["terminal", "log", "shell"] },
 	{ value: "reload", label: "Reload preview", icon: "reset", group: "View", disabled: !ready.value },
+	{ value: "restart", label: "Restart Slidev", icon: "reset", group: "View", disabled: !ready.value, keywords: ["server", "vite"] },
+	{ value: "terminal", label: "Open terminal", icon: "terminal", group: "View", disabled: !ready.value, keywords: ["shell", "pty"] },
 	{ value: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard", group: "View", keywords: ["help", "keys"] },
 	...THEME_CHOICES.map<PaletteAction>((t) => ({
 		value: `theme:${t.id}`,
@@ -271,6 +362,7 @@ const shortcutGroups = [
 			{ keys: "mod+/", label: "Toggle comment" },
 			{ keys: "mod+z", label: "Undo" },
 			{ keys: "mod+shift+z", label: "Redo" },
+			{ keys: SHORTCUTS["close-tab"], label: "Close the file's tab" },
 		],
 	},
 ];
@@ -283,18 +375,30 @@ const SYNC_LABEL: Record<SyncState, string> = {
 	error: "Sync failed",
 };
 const syncLabel = computed(() => (ready.value || sync.value !== "synced" ? SYNC_LABEL[sync.value] : "Saved locally"));
-const phaseLabel = computed(() => (session.unsupported.value.length ? "unsupported" : PHASE_LABEL[status.value.phase].toLowerCase()));
+const restarting = computed(() => ready.value && !!status.value.restarting);
+const phaseLabel = computed(() => (session.unsupported.value.length ? "unsupported" : restarting.value ? "restarting" : PHASE_LABEL[status.value.phase].toLowerCase()));
 const tone = computed(() => {
 	if (session.unsupported.value.length || status.value.phase === "error") return "error";
+	if (restarting.value) return "busy";
 	if (ready.value) return "ready";
 	return busy.value ? "busy" : "idle";
 });
 const coarse = matchMedia("(pointer: coarse)").matches;
 
-onMounted(() => {
+const onFocus = () => void (ready.value && session.guest.value?.pollFiles());
+onMounted(async () => {
 	requestAnimationFrame(syncPanels);
-	void session.boot(doc.value);
+	window.addEventListener("focus", onFocus);
+	try {
+		await project.load(sample);
+	} catch (e) {
+		showToast("Couldn't load the saved project", { description: e instanceof Error ? e.message : String(e), type: "error" });
+	}
+	initial.value = doc.value = project.text(ENTRY) ?? sample;
+	loaded.value = true;
+	void session.boot(doc.value, project.extraFiles());
 });
+onBeforeUnmount(() => window.removeEventListener("focus", onFocus));
 </script>
 
 <template>
@@ -322,40 +426,73 @@ onMounted(() => {
 			<ResizablePanel id="workspace-main" :min-size="30">
 				<Resizable class="main" aria-label="Outline, editor and preview" auto-save-id="unslidev:layout-h" :controller="horizontal" @layout-change="syncPanels">
 					<ResizablePanel id="outline" class="pane outline-pane" default-size="256px" min-size="200px" max-size="380px" collapsible>
-						<header class="pane-head">
-							<span class="pane-title">Slides</span>
-							<span class="count">{{ total }}</span>
-							<span class="spacer" />
-							<IconButton icon="sidebar" label="Hide slide outline" :shortcut="SHORTCUTS.outline" small @click="setOutline(false)" />
-						</header>
-						<SlideOutline :slides="slides" :current="currentNo" :editing="editingNo" @select="(s) => revealSlide(s, false)" />
+						<Tabs v-model:value="railTab" class="rail">
+							<header class="pane-head rail-head">
+								<TabsList class="rail-tabs" aria-label="Side panel">
+									<TabsTab value="files" class="rail-tab" data-testid="rail-files">Files <span class="count">{{ project.paths.value.length }}</span></TabsTab>
+									<TabsTab value="outline" class="rail-tab" data-testid="rail-outline">Slides <span class="count">{{ total }}</span></TabsTab>
+								</TabsList>
+								<span class="spacer" />
+								<IconButton icon="sidebar" label="Hide side panel" :shortcut="SHORTCUTS.outline" small @click="setOutline(false)" />
+							</header>
+							<TabsPanel value="files" class="rail-panel">
+								<FileTree
+									:paths="project.treePaths.value"
+									:active="activeFile"
+									@open="openFile"
+									@create="(kind, dir) => (kind === 'file' ? files.createFile(dir) : files.createFolder(dir))"
+									@rename="files.rename"
+									@remove="files.remove"
+									@download="files.download"
+									@upload="(list) => files.upload(list)"
+								/>
+							</TabsPanel>
+							<TabsPanel value="outline" class="rail-panel">
+								<SlideOutline :slides="slides" :current="currentNo" :editing="editingNo" @select="(s) => revealSlide(s, false)" />
+							</TabsPanel>
+						</Tabs>
 					</ResizablePanel>
 					<ResizableHandle class="handle" aria-label="Resize slide outline" />
 					<ResizablePanel id="editor" class="pane editor-pane" :default-size="40" :min-size="20">
-						<header class="pane-head">
-							<IconButton
-								v-if="!outlineOpen"
-								icon="sidebar"
-								label="Show slide outline"
-								:shortcut="SHORTCUTS.outline"
-								small
-								@click="setOutline(true)"
+						<FileTabs
+							:tabs="project.tabs.value"
+							:active="activeFile"
+							@select="openFile"
+							@close="project.closeTab"
+						>
+							<template #before>
+								<IconButton
+									v-if="!outlineOpen"
+									icon="sidebar"
+									label="Show side panel"
+									:shortcut="SHORTCUTS.outline"
+									small
+									@click="setOutline(true)"
+								/>
+							</template>
+							<template #after>
+								<span v-if="activeFile === 'slides.md'" class="crumb" data-testid="editing-crumb">
+									<Icon name="chevronRight" />
+									<span class="slide-no">{{ slideNo(editingNo) }}</span>
+									<span class="crumb-title">{{ numbered.find((s) => s.no === editingNo)?.title || "Untitled" }}</span>
+								</span>
+							</template>
+							<CodeEditor
+								v-if="loaded"
+								v-show="activeIsText"
+								ref="editor"
+								class="editor"
+								:initial="initial"
+								@change="onChange"
+								@cursor-line="onCursorLine"
+								@cursor="(line, col) => (cursor = { line, col })"
 							/>
-							<div class="tab"><Icon name="file" /><span>slides.md</span></div>
-							<span class="crumb" data-testid="editing-crumb">
-								<Icon name="chevronRight" />
-								<span class="slide-no">{{ slideNo(editingNo) }}</span>
-								<span class="crumb-title">{{ numbered.find((s) => s.no === editingNo)?.title || "Untitled" }}</span>
-							</span>
-						</header>
-						<CodeEditor
-							ref="editor"
-							class="editor"
-							:initial="initial"
-							@change="onChange"
-							@cursor-line="onCursorLine"
-							@cursor="(line, col) => (cursor = { line, col })"
-						/>
+							<div v-if="!activeIsText" class="binary" data-testid="binary-view">
+								<img v-if="activeImage" :src="activeImage" :alt="activeFile" />
+								<p>{{ activeFile }} isn't text, so it can't be edited here.</p>
+								<button type="button" class="btn" @click="files.download(activeFile)"><Icon name="download" /> Download</button>
+							</div>
+						</FileTabs>
 					</ResizablePanel>
 					<ResizableHandle class="handle" aria-label="Resize editor and preview" data-testid="split-handle" />
 					<ResizablePanel id="preview" class="pane preview-pane" :min-size="25">
@@ -373,6 +510,7 @@ onMounted(() => {
 						<div class="stage-wrap" :class="{ booting: !ready }">
 							<div class="stage">
 								<SlidePreview ref="preview" :guest="session.guest.value" :ready="ready" @slide="(no) => (currentNo = no)" />
+								<div v-if="restarting" class="restarting" role="status" data-testid="restarting"><span class="spin" />Slidev is restarting…</div>
 								<BootPanel
 									v-if="!ready"
 									:status="status"
@@ -389,13 +527,33 @@ onMounted(() => {
 			</ResizablePanel>
 			<ResizableHandle class="handle" aria-label="Resize guest console" />
 			<ResizablePanel id="console" class="console-pane" :default-size="0" min-size="180px" collapsible>
-				<GuestConsole
-					:lines="session.logLines.value"
-					:can-exec="ready"
-					@close="setConsole(false)"
-					@clear="session.clearLog()"
-					@exec="session.exec"
-				/>
+				<Tabs v-model:value="bottomTab" class="bottom">
+					<header class="bottom-head">
+						<TabsList class="rail-tabs" aria-label="Bottom panel">
+							<TabsTab value="console" class="rail-tab" data-testid="tab-console">Console <span class="count">{{ session.logLines.value.length }}</span></TabsTab>
+							<TabsTab value="terminal" class="rail-tab" data-testid="tab-terminal">Terminal</TabsTab>
+						</TabsList>
+						<span class="spacer" />
+						<button type="button" class="btn small" data-testid="restart-slidev" :data-disabled="!ready || restarting || undefined" @click="ready && !restarting && restartSlidev()">
+							<Icon name="reset" /> Restart Slidev
+						</button>
+						<IconButton v-if="bottomTab === 'console'" icon="trash" label="Clear console" small side="top" @click="session.clearLog()" />
+						<IconButton icon="x" label="Close panel" :shortcut="SHORTCUTS.console" small side="top" @click="setConsole(false)" />
+					</header>
+					<TabsPanel value="console" class="bottom-panel">
+						<GuestConsole
+							embedded
+							:lines="session.logLines.value"
+							:can-exec="ready"
+							@close="setConsole(false)"
+							@clear="session.clearLog()"
+							@exec="session.exec"
+						/>
+					</TabsPanel>
+					<TabsPanel value="terminal" class="bottom-panel" keep-mounted>
+						<TerminalPanel :guest="session.guest.value" :ready="ready" :visible="consoleOpen && bottomTab === 'terminal'" />
+					</TabsPanel>
+				</Tabs>
 			</ResizablePanel>
 		</Resizable>
 
@@ -427,6 +585,8 @@ onMounted(() => {
 			@slide="(s) => revealSlide(s, !coarse)"
 		/>
 		<ShortcutsDialog v-model:open="shortcutsOpen" :groups="shortcutGroups" />
+		<PromptDialog />
+		<FileInput :controller="zipInput" :accept="['.zip', 'application/zip']" class="sr-only" aria-label="Import a project zip" @value-change="onZip" />
 
 		<ToastRegion side="bottom" align="end" class="toasts">
 			<Toast>
@@ -484,6 +644,131 @@ onMounted(() => {
 }
 .editor {
 	flex: 1;
+	min-height: 0;
+}
+.rail {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 0;
+}
+.rail-head {
+	padding-inline-start: 8px;
+}
+.rail-tabs {
+	display: flex;
+	gap: 2px;
+	border: 0;
+	padding: 0;
+	background: transparent;
+	box-shadow: none;
+}
+.rail-tab {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	height: 28px;
+	padding: 0 10px;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--fg-muted);
+	font-weight: 500;
+	cursor: pointer;
+}
+.rail-tab:hover {
+	color: var(--fg-strong);
+}
+.rail-tab[data-selected] {
+	background: var(--bg-3);
+	color: var(--fg-strong);
+}
+.rail-panel,
+.bottom-panel {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	padding: 0;
+	border: 0;
+}
+.rail-panel[hidden],
+.bottom-panel[hidden] {
+	display: none;
+}
+.rail-panel:focus-visible,
+.bottom-panel:focus-visible {
+	outline: none;
+}
+.bottom {
+	height: 100%;
+	display: flex;
+	flex-direction: column;
+	gap: 0;
+	background: var(--bg-0);
+}
+.bottom-head {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	height: 36px;
+	padding: 0 4px 0 8px;
+	flex: none;
+	background: var(--bg-1);
+	border-bottom: 1px solid var(--border);
+}
+.binary {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 12px;
+	padding: 24px;
+	color: var(--fg);
+}
+.binary img {
+	max-width: 100%;
+	max-height: 60%;
+	object-fit: contain;
+	border-radius: 6px;
+	box-shadow: 0 0 0 1px var(--border);
+	background: repeating-conic-gradient(var(--bg-2) 0 25%, var(--bg-1) 0 50%) 0 0 / 16px 16px;
+}
+.restarting {
+	position: absolute;
+	top: 12px;
+	left: 50%;
+	transform: translateX(-50%);
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 12px;
+	border-radius: 999px;
+	background: var(--bg-2);
+	border: 1px solid var(--border-strong);
+	color: var(--fg-strong);
+	font-size: 12px;
+	box-shadow: var(--shadow-float);
+}
+.spin {
+	width: 12px;
+	height: 12px;
+	border-radius: 50%;
+	border: 2px solid var(--fg-muted);
+	border-top-color: transparent;
+	animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.spin {
+		animation-duration: 2.4s;
+	}
 }
 
 .handle {

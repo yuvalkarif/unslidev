@@ -3,6 +3,7 @@
 //   2. node test/ui.e2e.mjs            (UI_URL=... to point elsewhere)
 // Writes screenshots to test-results/ui-*.png.
 import { mkdir, readFile } from "node:fs/promises";
+import { unzipSync } from "fflate";
 import { chromium } from "playwright";
 
 const BASE = process.env.UI_URL ?? "http://localhost:5174/";
@@ -263,6 +264,112 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 		await page.mouse.up();
 		const w1 = (await page.locator(".editor-pane").boundingBox()).width;
 		assert(w1 - w0 > 120, `editor width ${w0} -> ${w1}`);
+	});
+
+	// ------------------------------------------------------------ project files
+	const mockFile = (path) => page.evaluate((p) => { const b = window.__mockFs.get(p); return b ? new TextDecoder().decode(b) : null; }, path);
+	const activeTab = () => page.locator('[data-testid="file-tabs"] [data-slot="tabs-tab"][data-selected]').getAttribute("data-path");
+
+	await check("New file creates components/Foo.vue, opens it in a tab and writes it to the guest", async () => {
+		await page.getByTestId("rail-files").click();
+		await page.getByRole("button", { name: "New file", exact: true }).click();
+		await page.getByTestId("prompt-input").fill("components/Foo.vue");
+		await page.getByTestId("prompt-confirm").click();
+		await page.locator(".prompt-dialog").waitFor({ state: "detached" });
+		await page.waitForFunction(() => document.querySelector('[data-testid="file-tabs"] [data-slot="tabs-tab"][data-selected]')?.getAttribute("data-path") === "components/Foo.vue");
+		assert((await page.locator(".cm-content").getAttribute("aria-label")) === "components/Foo.vue", "the editor shows Foo.vue");
+		await page.locator('[data-testid="file-tree"] [data-path="components"]').first().waitFor();
+		await page.locator('[data-testid="file-tree"] [data-path="components/Foo.vue"]').first().waitFor();
+		await page.keyboard.insertText('<template><div class="foo">Hello Foo</div></template>\n');
+		await page.waitForFunction(() => new TextDecoder().decode(window.__mockFs.get("components/Foo.vue") ?? new Uint8Array()).includes("Hello Foo"), null, { timeout: 5000 });
+		const outline = await page.locator('[data-testid="outline"] .item').count().catch(() => 0);
+		assert(outline === 0, "the outline is not shown on the Files tab");
+	});
+
+	await check("tabs switch files and keep each file's text; the outline follows slides.md only", async () => {
+		await page.locator('[data-testid="file-tabs"] [data-path="slides.md"]').click();
+		await page.waitForFunction(() => document.querySelector(".cm-content")?.getAttribute("aria-label") === "slides.md");
+		assert((await page.locator(".cm-content").innerText()).includes("Hello, unslidev"), "slides.md text is back");
+		assert(await page.getByTestId("editing-crumb").isVisible(), "the slide crumb shows for slides.md");
+		await page.locator('[data-testid="file-tabs"] [data-path="components/Foo.vue"]').click();
+		await page.waitForFunction(() => document.querySelector(".cm-content")?.getAttribute("aria-label") === "components/Foo.vue");
+		assert((await page.locator(".cm-content").innerText()).includes("Hello Foo"), "Foo.vue kept its text");
+		assert(!(await page.getByTestId("editing-crumb").isVisible().catch(() => false)), "no slide crumb for a .vue file");
+	});
+
+	await check("a change made in the guest reaches the editor and the store", async () => {
+		await page.evaluate(() => window.__mockGuestWrite("components/Foo.vue", '<template><div class="foo">Changed in the guest</div></template>\n'));
+		await page.waitForFunction(() => document.querySelector(".cm-content")?.textContent?.includes("Changed in the guest"));
+		await page.evaluate(() => window.__mockGuestWrite("styles/index.css", ".foo { color: red }\n"));
+		await page.locator('[data-testid="file-tree"] [data-path="styles"] .row').first().click();
+		await page.locator('[data-testid="file-tree"] [data-path="styles/index.css"]').first().waitFor();
+	});
+
+	await check("rename and delete from the file tree's context menu", async () => {
+		await page.locator('[data-testid="file-tree"] [data-path="styles/index.css"] .row').first().click({ button: "right" });
+		await page.getByRole("menuitem", { name: "Rename…" }).click();
+		await page.getByTestId("prompt-input").fill("styles/main.css");
+		await page.getByTestId("prompt-confirm").click();
+		await page.locator(".prompt-dialog").waitFor({ state: "detached" });
+		await page.locator('[data-testid="file-tree"] [data-path="styles/main.css"]').first().waitFor();
+		await page.waitForFunction(() => window.__mockFs.has("styles/main.css") && !window.__mockFs.has("styles/index.css"));
+		await page.locator('[data-testid="file-tree"] [data-path="styles/main.css"] .row').first().click({ button: "right" });
+		await page.getByRole("menuitem", { name: "Delete…" }).click();
+		await page.getByRole("alertdialog", { name: "Delete main.css?" }).waitFor();
+		await page.getByRole("button", { name: "Delete", exact: true }).click();
+		await page.waitForFunction(() => !window.__mockFs.has("styles/main.css"));
+		await page.locator('[data-testid="file-tree"] [data-path="styles/main.css"]').first().waitFor({ state: "detached" });
+		await page.locator('[data-testid="file-tree"] [data-path="slides.md"] .row').first().click({ button: "right" });
+		assert((await page.getByRole("menuitem", { name: "Delete…" }).getAttribute("aria-disabled")) === "true", "slides.md can't be deleted");
+		await page.keyboard.press("Escape");
+	});
+
+	await check("upload puts files in public/", async () => {
+		const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByTestId("upload").click()]);
+		await chooser.setFiles({ name: "logo.png", mimeType: "image/png", buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]) });
+		await page.locator('[data-testid="file-tree"] [data-path="public/logo.png"]').first().waitFor();
+		await page.waitForFunction(() => window.__mockFs.get("public/logo.png")?.length === 8);
+		await page.getByTestId("binary-view").waitFor();
+		assert((await activeTab()) === "public/logo.png", "the upload opens");
+	});
+
+	await check("Export project as zip holds every file", async () => {
+		await page.keyboard.press("Control+k");
+		await page.keyboard.type("export project");
+		const [download] = await Promise.all([page.waitForEvent("download"), page.keyboard.press("Enter")]);
+		assert(download.suggestedFilename() === "slidev-project.zip", `filename: ${download.suggestedFilename()}`);
+		const zip = unzipSync(new Uint8Array(await readFile(await download.path())));
+		const names = Object.keys(zip).sort();
+		for (const n of ["components/Foo.vue", "public/logo.png", "slides.md"]) assert(names.includes(n), `${n} missing from ${names.join(", ")}`);
+		assert(new TextDecoder().decode(zip["components/Foo.vue"]).includes("Changed in the guest"), "Foo.vue content in the zip");
+	});
+
+	await check("files persist across reload, with the tabs back on slides.md", async () => {
+		await page.waitForTimeout(500);
+		await page.reload();
+		await page.locator(".cm-content").waitFor();
+		await page.locator('[data-testid="file-tree"] [data-path="components"] .row').first().click();
+		await page.locator('[data-testid="file-tree"] [data-path="components/Foo.vue"]').first().waitFor();
+		assert((await activeTab()) === "slides.md", "slides.md is the open tab");
+		await page.waitForFunction(() => document.querySelector('[data-testid="status-phase"]')?.textContent === "Ready", null, { timeout: 15000 });
+		assert((await mockFile("components/Foo.vue"))?.includes("Changed in the guest"), "start() gave the guest Foo.vue");
+		await page.getByTestId("rail-outline").click();
+	});
+
+	await check("the terminal tab opens a shell; Restart Slidev shows restarting", async () => {
+		await page.keyboard.press("Control+k");
+		await page.keyboard.type("open terminal");
+		await page.keyboard.press("Enter");
+		await page.locator('[data-testid="terminal"][data-state="open"]').waitFor();
+		await page.locator('[data-testid="terminal"] .xterm-helper-textarea').focus();
+		await page.keyboard.type("ls\r");
+		await page.waitForFunction(() => document.querySelector('[data-testid="terminal"] .xterm-rows')?.textContent?.includes("components"));
+		await page.getByTestId("restart-slidev").click();
+		await page.getByTestId("restarting").waitFor();
+		await page.getByTestId("restarting").waitFor({ state: "detached" });
+		await page.screenshot({ path: shot("desktop-files") });
+		await page.getByTestId("tab-console").click();
+		await page.keyboard.press("Control+j");
 	});
 
 	await check("no horizontal overflow at 1440", async () => {

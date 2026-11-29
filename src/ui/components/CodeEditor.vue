@@ -1,46 +1,99 @@
 <script setup lang="ts">
-import { EditorSelection } from "@codemirror/state";
+import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { slideStructure } from "../editor/decorations.ts";
+import { isMarkdown, languageFor } from "../editor/languages.ts";
 import { slidevMarkdown } from "../editor/slidevSyntax.ts";
-import { editorTheme, setEditorScheme } from "../editor/theme.ts";
+import { editorTheme, schemeSlot, setEditorScheme } from "../editor/theme.ts";
 import { scheme } from "../themes.ts";
 
-const props = defineProps<{ initial: string }>();
+const props = withDefaults(defineProps<{ initial: string; path?: string }>(), { path: "slides.md" });
 const emit = defineEmits<{
-	change: [doc: string];
+	change: [doc: string, path: string];
 	cursorLine: [line: number];
 	cursor: [line: number, col: number];
 }>();
 
 const host = ref<HTMLDivElement>();
 let view: EditorView | null = null;
+// One EditorState per open file (its text, selection and undo history); the view shows the active one.
+const states = new Map<string, EditorState>();
+let active = props.path;
+
+function extensionsFor(path: string): Extension[] {
+	const md = isMarkdown(path);
+	return [
+		basicSetup,
+		md ? [slidevMarkdown(), slideStructure(), EditorView.lineWrapping] : languageFor(path),
+		editorTheme(scheme.value === "dark"),
+		EditorView.contentAttributes.of({ "aria-label": path, spellcheck: "false" }),
+		EditorView.updateListener.of((u) => {
+			if (u.docChanged) emit("change", u.state.doc.toString(), path);
+			if (u.docChanged || u.selectionSet) {
+				const head = u.state.selection.main.head;
+				const line = u.state.doc.lineAt(head);
+				if (md) emit("cursorLine", line.number - 1);
+				emit("cursor", line.number, head - line.from + 1);
+			}
+		}),
+	];
+}
+
+const makeState = (path: string, text: string) => EditorState.create({ doc: text, extensions: extensionsFor(path) });
 
 onMounted(() => {
-	view = new EditorView({
-		parent: host.value!,
-		doc: props.initial,
-		extensions: [
-			basicSetup,
-			slidevMarkdown(),
-			slideStructure(),
-			editorTheme(scheme.value === "dark"),
-			EditorView.lineWrapping,
-			EditorView.contentAttributes.of({ "aria-label": "slides.md", spellcheck: "false" }),
-			EditorView.updateListener.of((u) => {
-				if (u.docChanged) emit("change", u.state.doc.toString());
-				if (u.docChanged || u.selectionSet) {
-					const head = u.state.selection.main.head;
-					const line = u.state.doc.lineAt(head);
-					emit("cursorLine", line.number - 1);
-					emit("cursor", line.number, head - line.from + 1);
-				}
-			}),
-		],
-	});
+	const state = makeState(active, props.initial);
+	states.set(active, state);
+	view = new EditorView({ parent: host.value!, state });
 });
+
+/** Show `path`, creating its state from `text` when it isn't open yet. */
+function openFile(path: string, text: string) {
+	if (!view) return;
+	if (path === active && states.has(path)) return;
+	states.set(active, view.state);
+	let next = states.get(path);
+	if (!next) {
+		next = makeState(path, text);
+		states.set(path, next);
+	}
+	active = path;
+	view.setState(next);
+	// A state made or kept while another scheme was on: bring it to the current one.
+	view.dispatch({ effects: schemeSlot.reconfigure(EditorView.theme({}, { dark: scheme.value === "dark" })) });
+	const head = view.state.selection.main.head;
+	const line = view.state.doc.lineAt(head);
+	emit("cursor", line.number, head - line.from + 1);
+}
+
+/** Replace a file's text from outside (the guest changed it), as one undoable change. */
+function setText(path: string, text: string) {
+	if (!view) return;
+	const state = path === active ? view.state : states.get(path);
+	if (!state || state.doc.toString() === text) return;
+	const spec = { changes: { from: 0, to: state.doc.length, insert: text }, userEvent: "input.external" };
+	if (path === active) view.dispatch(spec);
+	else states.set(path, state.update(spec).state);
+}
+
+function closeFile(path: string) {
+	if (path !== active) states.delete(path);
+}
+
+function renameFile(from: string, to: string) {
+	if (!view) return;
+	const state = from === active ? view.state : states.get(from);
+	if (!state) return;
+	states.delete(from);
+	const moved = makeState(to, state.doc.toString());
+	states.set(to, moved);
+	if (from === active) {
+		active = to;
+		view.setState(moved);
+	}
+}
 
 watch(scheme, (s) => view && setEditorScheme(view, s === "dark"));
 
@@ -69,6 +122,15 @@ defineExpose({
 	},
 	focus() {
 		view?.focus();
+	},
+	openFile,
+	setText,
+	closeFile,
+	renameFile,
+	/** The text of an open file, or null. */
+	textOf(path: string): string | null {
+		const state = path === active ? view?.state : states.get(path);
+		return state ? state.doc.toString() : null;
 	},
 	get view() {
 		return view;
