@@ -48,7 +48,10 @@ The preview pane shows that dev server. Vite's hot reload, Slidev's layouts,
   `/work/slides.md` in the guest through a temp file and a rename. Slidev
   then hot-updates the preview. The page splits the outline with Slidev's own
   slide rules. Clicking a slide or moving the cursor moves the deck through
-  `__slidev__.nav`.
+  `__slidev__.nav`. Slide actions (add, duplicate, move, hide, delete, drag to
+  reorder, frontmatter and notes in the properties panel, the deck settings)
+  rewrite whole slides in `src/ui/slideOps.ts` and reach the editor as one
+  undoable change.
 - **Warm image.** At build time, `image/warm.mjs` boots the image in unkernel
   under Node, runs Slidev on the sample deck, and bakes Vite's optimized
   dependencies and Node's compile cache into `/app`. `image/manifest.mjs`
@@ -105,7 +108,9 @@ preview.
 
 ## Tests
 
-The tests drive headless Chrome through Playwright with `channel: "chrome"`.
+`pnpm test` runs the unit tests (Vitest) for the slide operations in
+`src/ui/slideOps.ts`. The other tests drive headless Chrome through
+Playwright with `channel: "chrome"`.
 
 ```sh
 node test/ui.e2e.mjs          # editor UI against the mock guest, dev server on :5174

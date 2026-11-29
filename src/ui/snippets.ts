@@ -48,8 +48,8 @@ export const SNIPPETS: Snippet[] = [
 	},
 	{
 		id: "highlight",
-		label: "Insert code with line highlights",
-		keywords: ["code", "lines", "shiki", "steps"],
+		label: "Insert a highlighted code block",
+		keywords: ["shiki", "steps", "highlight"],
 		text: `${fence}ts {1|2-3|all}\n‸const a = 1\nconst b = 2\nconst sum = a + b\n${fence}\n`,
 	},
 	{

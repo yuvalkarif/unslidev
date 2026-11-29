@@ -23,22 +23,29 @@ const dark = computed({
 			<span class="click-counter" data-testid="click-counter" aria-live="polite">{{ counter }}</span>
 			<IconButton icon="chevronRight" label="Next click" small :disabled="!ready" data-testid="click-next" @click="emit('next')" />
 		</div>
-		<Toggle
-			v-model:pressed="dark"
-			class="btn icon muted small"
-			aria-label="Dark slides"
-			:title="dark ? 'Slides in dark mode' : 'Slides in light mode'"
-			:disabled="!ready"
-			data-testid="slide-dark"
-		>
-			<Icon :name="dark ? 'moon' : 'sun'" />
-		</Toggle>
-		<IconButton icon="download" label="Export… (PDF, PNG, PPTX in a new tab)" small :disabled="!ready" data-testid="export" @click="emit('export')" />
+		<span class="wide-only">
+			<Toggle
+				v-model:pressed="dark"
+				class="btn icon muted small"
+				aria-label="Dark slides"
+				:title="dark ? 'Slides in dark mode' : 'Slides in light mode'"
+				:disabled="!ready"
+				data-testid="slide-dark"
+			>
+				<Icon :name="dark ? 'moon' : 'sun'" />
+			</Toggle>
+			<IconButton icon="download" label="Export… (PDF, PNG, PPTX in a new tab)" small :disabled="!ready" data-testid="export" @click="emit('export')" />
+		</span>
 	</div>
 </template>
 
 <style scoped>
 .preview-controls {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+.wide-only {
 	display: flex;
 	align-items: center;
 	gap: 4px;
@@ -58,9 +65,11 @@ const dark = computed({
 	color: var(--fg-muted);
 	font-variant-numeric: tabular-nums;
 }
+/* Phones: the palette has the dark switch and export; keep click stepping. */
 @media (max-width: 760px) {
-	.click-counter {
-		min-width: 0;
+	.click-counter,
+	.wide-only {
+		display: none;
 	}
 }
 </style>

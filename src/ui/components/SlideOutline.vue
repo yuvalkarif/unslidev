@@ -34,6 +34,7 @@ const emit = defineEmits<{
 	action: [action: OutlineAction, index: number];
 	/** `order[i]` is the old index of the slide now at i; `moved` is the old index of the dragged slide. */
 	reorder: [order: number[], moved: number];
+	menuOpen: [open: boolean];
 }>();
 
 const keys = computed(() => slideKeys(props.doc, props.slides));
@@ -91,8 +92,8 @@ const metaOf = (s: SlideInfo) => (s.no === null ? "hidden" : (s.layout ?? (s.ind
 
 <template>
 	<div class="outline-wrap">
-		<Menu @action="run">
-			<MenuContextTrigger class="outline-scroll" @contextmenu.capture="onContext" @keydown.capture="onKeydownCapture">
+		<Menu @action="run" @open-change="(o: boolean) => emit('menuOpen', o)">
+			<MenuContextTrigger class="outline-scroll" aria-label="Slide actions" @contextmenu.capture="onContext" @keydown.capture="onKeydownCapture">
 				<SortableOutline
 					v-slot="{ state }"
 					class="outline"

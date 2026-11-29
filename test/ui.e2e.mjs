@@ -19,7 +19,11 @@ async function check(name, fn) {
 		results.push(`  ok    ${name} (${Date.now() - t0} ms)`);
 	} catch (e) {
 		failures++;
-		results.push(`  FAIL  ${name}\n        ${String(e?.message ?? e).split("\n").join("\n        ")}`);
+		results.push(
+			`  FAIL  ${name}\n        ${String(e?.message ?? e)
+				.split("\n")
+				.join("\n        ")}`,
+		);
 	}
 	console.log(results.at(-1));
 }
@@ -140,7 +144,6 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 			});
 	});
 
-
 	await check("command palette finds a slide and jumps to it", async () => {
 		await page.keyboard.press("Control+k");
 		const palette = page.getByTestId("palette");
@@ -209,7 +212,11 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 			return { unnamed, labels, r1: r1.ok || r1.error?.message, r2: r2.ok || r2.error?.message, afterNext, consoleOpen };
 		});
 		assert(res.unnamed.length === 0, `unnamed: ${res.unnamed.join(", ")}`);
-		for (const l of ["Slides", "Next slide", "Previous slide", "Guest console", "More actions", "Present"]) assert(res.labels.some((x) => x?.includes(l)), `${l} missing from ${JSON.stringify(res.labels)}`);
+		for (const l of ["Slides", "Next slide", "Previous slide", "Guest console", "More actions", "Present"])
+			assert(
+				res.labels.some((x) => x?.includes(l)),
+				`${l} missing from ${JSON.stringify(res.labels)}`,
+			);
 		assert(res.r1 === true && res.afterNext === 1, `press Next slide: ${res.r1} ${res.afterNext}`);
 		assert(res.r2 === true && res.consoleOpen, `toggle console: ${res.r2} ${res.consoleOpen}`);
 	});
@@ -238,6 +245,217 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 		await page.locator(".cm-content").click();
 		await page.keyboard.press("Control+z");
 		await page.waitForFunction(() => document.querySelectorAll('[data-testid="outline"] .item').length === 7);
+	});
+
+	// ------------------------------------------------ slide operations
+	const titles = () => page.locator('[data-testid="outline"] .item .title').allInnerTexts();
+	const saved = () => page.evaluate(() => localStorage.getItem("unslidev:slides.md") ?? "");
+	const row = (i) => page.locator('[data-testid="outline"] .item').nth(i);
+	const waitCount = (n) => page.waitForFunction((n) => document.querySelectorAll('[data-testid="outline"] .item').length === n, n, { timeout: 3000 });
+	async function waitTitle(i, want) {
+		await page
+			.waitForFunction(([i, want]) => document.querySelectorAll('[data-testid="outline"] .item .title')[i]?.textContent === want, [i, want], { timeout: 3000 })
+			.catch(async () => {
+				throw new Error(`slide ${i + 1} should be "${want}": ${JSON.stringify(await titles())}`);
+			});
+	}
+	async function menuOn(i, item) {
+		await row(i).click({ button: "right" });
+		await page.getByTestId("outline-menu").waitFor();
+		await page.getByRole("menuitem", { name: item, exact: true }).click();
+	}
+	async function undo() {
+		await page.locator(".cm-content").click();
+		await page.keyboard.press("Control+z");
+	}
+	// The reload above restarted the mock VM; writes reach it once it's ready again.
+	await page.waitForFunction(() => document.querySelector('[data-testid="status-phase"]')?.textContent === "Ready", null, { timeout: 15000 });
+	const original = await titles();
+
+	await check("+ adds a slide after the current one; Ctrl+Z takes it back", async () => {
+		await page.locator('[data-testid="outline"] .item[data-no="2"]').click();
+		await page.waitForTimeout(100);
+		await page.getByTestId("add-slide").click();
+		await waitCount(original.length + 1);
+		const t = await titles();
+		assert(t[2] === "New slide", `new slide at 3: ${JSON.stringify(t)}`);
+		const line = await page.evaluate(() => document.querySelector(".cm-activeLine")?.textContent ?? "");
+		assert(line === "# New slide", `cursor on the new heading: ${line}`);
+		await page.waitForFunction(() => window.__mockLastWrite?.includes("# New slide"), null, { timeout: 3000 });
+		await undo();
+		await waitCount(original.length);
+		assert(JSON.stringify(await titles()) === JSON.stringify(original), "undo restores the outline");
+	});
+
+	await check("outline context menu duplicates, moves and deletes a slide", async () => {
+		await menuOn(2, "Duplicate");
+		await waitCount(original.length + 1);
+		let t = await titles();
+		assert(t[2] === original[2] && t[3] === original[2], `duplicate: ${JSON.stringify(t)}`);
+		await menuOn(3, "Move down");
+		await waitTitle(4, original[2]);
+		t = await titles();
+		assert(t[3] === original[3], `moved down: ${JSON.stringify(t)}`);
+		await page.waitForTimeout(300);
+		await page.screenshot({ path: shot("desktop-outline") });
+		await menuOn(4, "Delete…");
+		await page.getByRole("alertdialog", { name: /Delete slide/ }).waitFor();
+		await page.getByRole("button", { name: "Delete slide" }).click();
+		await waitCount(original.length);
+		assert(JSON.stringify(await titles()) === JSON.stringify(original), `after delete: ${JSON.stringify(await titles())}`);
+	});
+
+	await check("New slide with layout adds a two-cols slide", async () => {
+		await row(0).click({ button: "right" });
+		await page.getByTestId("layout-submenu").hover();
+		await page.getByRole("menuitem", { name: "two-cols", exact: true }).click();
+		await waitCount(original.length + 1);
+		const meta = await row(1).locator(".meta").innerText();
+		assert(meta === "two-cols", `layout of the new slide: ${meta}`);
+		assert((await saved()).includes("---\nlayout: two-cols\n---\n\n# Left\n\n::right::"), "frontmatter and slots written");
+		await undo();
+		await waitCount(original.length);
+	});
+
+	await check("hide and unhide take a slide out of the numbering", async () => {
+		await menuOn(1, "Hide");
+		await page.waitForFunction(() => document.querySelectorAll('[data-testid="outline"] .item')[1]?.classList.contains("hidden"));
+		assert((await page.getByTestId("slide-counter").innerText()).endsWith(String(original.length - 1).padStart(2, "0")), "one fewer numbered slide");
+		await menuOn(1, "Unhide");
+		await page.waitForFunction(() => !document.querySelectorAll('[data-testid="outline"] .item')[1]?.classList.contains("hidden"));
+		assert(!(await saved()).includes("hide: true"), "hide removed again");
+	});
+
+	await check("keyboard: Alt+↓ moves a slide, Space and arrows reorder it", async () => {
+		await row(1).focus();
+		await page.keyboard.press("Alt+ArrowDown");
+		await waitTitle(2, original[1]);
+		const focused = await page.evaluate(() => document.activeElement?.querySelector(".title")?.textContent);
+		assert(focused === original[1], `focus follows the moved slide: ${focused}`);
+		await page.keyboard.press("Space");
+		await page.keyboard.press("ArrowUp");
+		await page.keyboard.press("Space");
+		await waitTitle(1, original[1]);
+		assert(JSON.stringify(await titles()) === JSON.stringify(original), `back in order: ${JSON.stringify(await titles())}`);
+	});
+
+	await check("dragging a slide in the outline reorders slides.md", async () => {
+		const a = await row(1).boundingBox();
+		const b = await row(3).boundingBox();
+		await page.mouse.move(a.x + 40, a.y + a.height / 2);
+		await page.mouse.down();
+		await page.mouse.move(a.x + 40, a.y + a.height, { steps: 4 });
+		await page.mouse.move(b.x + 40, b.y + b.height / 2 + 6, { steps: 10 });
+		await page.mouse.up();
+		await waitTitle(3, original[1]);
+		const doc = await saved();
+		assert(doc.indexOf(`# ${original[2]}`) < doc.indexOf(`# ${original[1]}`), "slides.md follows the outline");
+		await undo();
+		await waitTitle(1, original[1]);
+	});
+
+	await check("slide properties panel writes layout, class and notes", async () => {
+		await page.locator('[data-testid="outline"] .item[data-no="2"]').click();
+		await page.waitForTimeout(100);
+		await page.getByTestId("status-layout").click();
+		const panel = page.getByTestId("slide-properties");
+		await panel.waitFor();
+		await page.getByTestId("prop-class").fill("text-center");
+		await page.getByTestId("prop-class").press("Enter");
+		await page.getByTestId("prop-layout").fill("center");
+		await page.getByTestId("prop-layout").press("Tab");
+		await page.getByTestId("prop-notes").fill("Remember to smile");
+		await page.getByTestId("prop-notes").press("Tab");
+		await page.waitForFunction(() => (localStorage.getItem("unslidev:slides.md") ?? "").includes("<!--\nRemember to smile\n-->"), null, { timeout: 3000 });
+		const doc = await saved();
+		assert(
+			doc.includes("---\nclass: text-center\nlayout: center\n---"),
+			`frontmatter written: ${doc.slice(doc.indexOf("class:") - 40, doc.indexOf("class:") + 60)}`,
+		);
+		assert((await row(1).locator(".meta").innerText()) === "center", "outline shows the new layout");
+		await page.waitForTimeout(300);
+		await page.screenshot({ path: shot("desktop-properties") });
+		await page.getByRole("button", { name: "Close slide properties" }).click();
+		await panel.waitFor({ state: "detached" });
+		for (let i = 0; i < 3; i++) await undo();
+		await page.waitForFunction(() => !(localStorage.getItem("unslidev:slides.md") ?? "").includes("Remember to smile"), null, { timeout: 3000 });
+	});
+
+	await check("deck settings write the headmatter as one undoable edit", async () => {
+		const before = await saved();
+		await page.keyboard.press("Control+k");
+		await page.keyboard.type("deck settings");
+		await page.keyboard.press("Enter");
+		await page.getByTestId("deck-settings").waitFor();
+		await page.getByTestId("deck-title").fill("E2E deck");
+		await page.getByTestId("deck-theme").fill("seriph");
+		await page.getByTestId("deck-theme").press("Escape");
+		await page.getByTestId("deck-line-numbers").click();
+		await page.waitForTimeout(200);
+		await page.screenshot({ path: shot("desktop-deck-settings") });
+		await page.getByTestId("deck-save").click();
+		await page.getByTestId("deck-settings").waitFor({ state: "detached" });
+		const doc = await saved();
+		const head = doc.slice(0, doc.indexOf("\n---", 4));
+		assert(head.includes("theme: seriph") && head.includes("title: E2E deck") && head.includes("lineNumbers: true"), `headmatter: ${head}`);
+		await undo();
+		await page.waitForFunction((b) => localStorage.getItem("unslidev:slides.md") === b, before, { timeout: 3000 });
+	});
+
+	await check("preview steps clicks, switches the slides to dark and opens /export", async () => {
+		// The mock deck has no clicks: give its nav some, the way Slidev reports them.
+		await page.evaluate(() => {
+			const w = document.querySelector('[data-testid="preview-frame"]').contentWindow;
+			const nav = w.__slidev__.nav;
+			let clicks = 0;
+			w.__slidev__.nav = {
+				go: nav.go,
+				get currentSlideNo() {
+					return nav.currentSlideNo;
+				},
+				get total() {
+					return nav.total;
+				},
+				get clicks() {
+					return clicks;
+				},
+				clicksTotal: 3,
+				next: () => clicks++,
+				prev: () => clicks--,
+			};
+			w.__colorMessages = [];
+			w.addEventListener("message", (e) => e.data?.type === "color-schema" && w.__colorMessages.push(e.data.color));
+		});
+		await page.getByTestId("click-next").click();
+		await page.getByTestId("click-next").click();
+		await page.waitForFunction(() => document.querySelector('[data-testid="click-counter"]')?.textContent === "click 2/3", null, { timeout: 3000 });
+		await page.getByTestId("click-prev").click();
+		await page.waitForFunction(() => document.querySelector('[data-testid="click-counter"]')?.textContent === "click 1/3", null, { timeout: 3000 });
+		await page.getByTestId("slide-dark").click();
+		await page.waitForFunction(() => document.querySelector('[data-testid="preview-frame"]').contentWindow.__colorMessages?.[0] === "dark", null, {
+			timeout: 3000,
+		});
+		const allow = await page.getByTestId("preview-frame").getAttribute("allow");
+		for (const f of ["camera", "microphone", "display-capture", "fullscreen"]) assert(allow.includes(f), `iframe allow: ${allow}`);
+		const [popup] = await Promise.all([page.waitForEvent("popup"), page.getByTestId("export").click()]);
+		await popup.waitForLoadState();
+		const path = await popup.evaluate(() => D.path);
+		assert(path === "/export", `export path: ${path}`);
+		await popup.close();
+	});
+
+	await check("palette snippets insert a Mermaid block at the cursor", async () => {
+		await page.locator(".cm-content").click();
+		await page.keyboard.press("Control+End");
+		await page.keyboard.press("Control+k");
+		await page.keyboard.type("mermaid");
+		await page.keyboard.press("Enter");
+		await page.waitForFunction(() => (localStorage.getItem("unslidev:slides.md") ?? "").includes("```mermaid\ngraph LR"), null, { timeout: 3000 });
+		await page.keyboard.type("Start");
+		assert((await saved()).includes("A[StartIdea]"), "cursor lands inside the snippet");
+		await undo();
+		await undo();
+		await page.waitForFunction(() => !(localStorage.getItem("unslidev:slides.md") ?? "").includes("```mermaid"), null, { timeout: 3000 });
 	});
 
 	await check("guest console opens and shows logs", async () => {

@@ -74,6 +74,8 @@ const vertical = createResizableController();
 const horizontal = createResizableController();
 const consoleOpen = ref(false);
 const outlineOpen = ref(true);
+// A handle's hit area reaches under popups drawn over it; the outline's menu crosses the outline handle.
+const outlineMenuOpen = ref(false);
 const paletteOpen = ref(false);
 const shortcutsOpen = ref(false);
 
@@ -390,12 +392,20 @@ onMounted(() => {
 			@layout-change="syncPanels"
 		>
 			<ResizablePanel id="workspace-main" :min-size="30">
-				<Resizable class="main" aria-label="Outline, editor and preview" auto-save-id="unslidev:layout-h" :controller="horizontal" @layout-change="syncPanels">
+				<Resizable
+					class="main"
+					aria-label="Outline, editor and preview"
+					auto-save-id="unslidev:layout-h"
+					:controller="horizontal"
+					:disabled="outlineMenuOpen"
+					@layout-change="syncPanels"
+				>
 					<ResizablePanel id="outline" class="pane outline-pane" default-size="256px" min-size="200px" max-size="380px" collapsible>
 						<header class="pane-head">
 							<span class="pane-title">Slides</span>
 							<span class="count">{{ total }}</span>
 							<span class="spacer" />
+							<IconButton icon="settings" label="Deck settings" small data-testid="deck-settings-button" @click="run('deck-settings')" />
 							<IconButton icon="plus" label="Add slide" :shortcut="SLIDE_SHORTCUTS.add" small data-testid="add-slide" @click="run('add')" />
 							<IconButton icon="sidebar" label="Hide slide outline" :shortcut="SHORTCUTS.outline" small @click="setOutline(false)" />
 						</header>
@@ -409,6 +419,7 @@ onMounted(() => {
 							@select="(s) => revealSlide(s, false)"
 							@action="(a, i) => slideActions.run(a, i)"
 							@reorder="slideActions.reorder"
+							@menu-open="(o) => (outlineMenuOpen = o)"
 						/>
 					</ResizablePanel>
 					<ResizableHandle class="handle" aria-label="Resize slide outline" />
