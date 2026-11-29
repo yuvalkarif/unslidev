@@ -13,7 +13,8 @@
 // acks each one it delivered), so a slow document holds the guest back
 // through vsock credit instead of growing a queue here. Web Locks tell
 // each side when the other is gone: the document holds "kw-ws-<id>" while
-// its socket lives, this page "kw-vm-<vmId>" for as long as it runs.
+// its socket lives, this page "kw-vm-<vmId>" for as long as it runs (the
+// guest, index.ts, takes that lock before it boots or restores the VM).
 import { websocketOver, type ByteDuplex, type GuestWebSocket } from "./ws.ts";
 
 /** What the relay needs of the kernel handle: the SDK's vm.connect(). */
@@ -48,13 +49,10 @@ export function serveWebSockets(vmId: string, getVm: () => GuestConnector | null
 	if (typeof BroadcastChannel !== "function") return { close() {} };
 	const chan = new BroadcastChannel(`kw-vm-${vmId}`);
 	const socks = new Map<string, Sock>();
-	let releaseLock: (() => void) | null = null;
 	const post = (m: object) => { try { chan.postMessage(m); } catch { /* closed */ } };
 	const wake = (s: Sock) => { const w = s.wake; s.wake = null; w?.(); };
 
 	chan.onmessage = (e: MessageEvent<FromDoc | null>) => onDoc(e.data);
-	// Held as long as this guest runs: documents waiting for it learn that it is gone.
-	navigator.locks?.request(`kw-vm-${vmId}`, () => new Promise<void>((r) => { releaseLock = r; })).catch(() => {});
 
 	/** The document no longer listens: end the guest side. */
 	function drop(s: Sock) {
@@ -145,7 +143,6 @@ export function serveWebSockets(vmId: string, getVm: () => GuestConnector | null
 				drop(s);
 			}
 			socks.clear();
-			releaseLock?.();
 			chan.close();
 		},
 	};

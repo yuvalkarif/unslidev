@@ -31,6 +31,21 @@
 // The page may send a few chunks ahead (credits, preview.ts), so a chunk
 // is not a round trip each.
 //
+// One cache: the guest's immutable responses (Vite's prebundled
+// dependencies and other `?v=<hash>` modules it sends with
+// "Cache-Control: immutable") go into the Cache API under their full URL,
+// vmId included, and later requests for them are answered from there. A
+// restored guest keeps its vmId, so a reload or a later visit skips the
+// relay for most of the preview's modules. A response synthesized here never
+// reaches the HTTP cache, so without this every module went through the
+// guest again. Nothing else is cached: not documents, not slides.md, not
+// Slidev's or Vite's own virtual modules, whose content follows edits. Each
+// entry is stored with its request and keeps the guest's Vary, so the Cache
+// API matches only a request with the same values of those headers. When a
+// page boots a fresh guest it drops the entries of vmIds that no tab runs
+// any more, and keeps those of other tabs' guests and of the saved guest
+// (src/guest/diskcache.ts, prunePreviewCache()).
+//
 // A plain script, not a module, and not part of the TypeScript build, so
 // that every engine with service workers runs it as it is.
 "use strict";
@@ -60,6 +75,10 @@ const NULL_BODY = new Set([101, 103, 204, 205, 304]);
 const SHIM = `${BASE}vm-ws.js`;
 /** How far into a document the doctype is looked for before the shim goes at the start. */
 const SNIFF_BYTES = 1024;
+/** The cache of immutable guest responses. */
+const VM_CACHE = "unslidev-vm";
+/** Never cached, whatever the guest says: the deck, and the virtual modules that follow it. */
+const LIVE = /^\/(?:@slidev|@vite|@id\/__x00__)\/|slides\.md|__x00__/;
 
 // A new vm-sw.js takes over at once: the relay's messages stay compatible.
 self.addEventListener("install", () => { self.skipWaiting(); });
@@ -121,6 +140,13 @@ async function relay(event, vmId, port, path) {
 	const req = event.request;
 	const prefix = `${BASE}vm/${vmId}/${port}`;
 	if (port < 1 || port > 65535) return text(400, `Bad port in ${prefix}/`);
+	// Only under the prefix: the key (the request's URL) then holds the vmId.
+	const cacheable = req.method === "GET" && req.mode !== "navigate" && !req.headers.has("range") &&
+		path.startsWith(`${prefix}/`) && new URL(req.url).pathname.startsWith(`${prefix}/`) && !LIVE.test(path.slice(prefix.length).split("?")[0]);
+	if (cacheable) {
+		const hit = await caches.open(VM_CACHE).then((c) => c.match(req)).catch(() => undefined);
+		if (hit) return hit;
+	}
 	const body = req.method === "GET" || req.method === "HEAD" ? null : await req.arrayBuffer();
 	const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
 	const pages = all.filter((c) => !new URL(c.url).pathname.startsWith(`${BASE}vm/`));
@@ -195,6 +221,13 @@ async function relay(event, vmId, port, path) {
 			let res;
 			try { res = new Response(stream, { status: d.status, statusText: d.statusText, headers }); }
 			catch { res = new Response(stream, { status: d.status, headers }); } // a reason phrase the browser refuses
+			// Vary: * never matches, so it is not cached; another Vary is matched against the stored request.
+			if (stream && cacheable && d.status === 200 && /\bimmutable\b/i.test(headers.get("cache-control") ?? "") && !/(^|,)\s*\*\s*(,|$)/.test(headers.get("vary") ?? "")) {
+				const copy = res.clone();
+				event.waitUntil(caches.open(VM_CACHE)
+					.then((c) => c.put(req, new Response(copy.body, { status: 200, statusText: copy.statusText, headers: copy.headers })))
+					.catch(() => {}));
+			}
 			settle(res);
 			if (!stream) { owner.postMessage({ t: "cancel" }); end(); }
 		}

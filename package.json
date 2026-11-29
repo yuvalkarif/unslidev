@@ -12,7 +12,8 @@
     "typecheck": "vue-tsc --noEmit",
     "image": "image/build.sh",
     "assets": "node scripts/fetch-unkernel.mjs",
-    "release-image": "scripts/release-image.sh"
+    "release-image": "scripts/release-image.sh",
+    "test": "vitest run"
   },
   "dependencies": {
     "@codemirror/commands": "^6.8.0",
@@ -36,7 +37,8 @@
     "codemirror": "^6.0.1",
     "fflate": "^0.8.3",
     "unkernel": "https://github.com/pithings/unkernel/releases/download/v0.2.0-261126-fd204d3/unkernel.tgz",
-    "vue": "^3.5.0"
+    "vue": "^3.5.0",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
@@ -44,6 +46,7 @@
     "playwright": "^1.50.0",
     "typescript": "^5.8.0",
     "vite": "^7.0.0",
+    "vitest": "^3.2.7",
     "vue-tsc": "^3.0.0"
   },
   "packageManager": "pnpm@12.8.1"

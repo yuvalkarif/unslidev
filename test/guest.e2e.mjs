@@ -5,7 +5,10 @@
 //   2. writeSlides() with a changed heading updates it by HMR (same document,
 //      no reload),
 //   3. previewUrl("/2") shows slide 2 (history routing under the preview base),
-// and on the second run also /presenter/1 and /overview.
+// and on the second run also /presenter/1 and /overview. A third run reads
+// the images lazily (?prefetch=0) from the browser's cache and deletes them
+// from it while the guest mounts: coi-sw.js must fall back to the network
+// URL, and the guest must still come up (EVICT=0 skips it).
 // It runs twice: a fresh boot (?cache=fresh), which saves the warm guest in
 // IndexedDB, then (after that page closed) a second page that restores it.
 // Screenshots: test-results/guest-*.png. Timings are printed at the end.
@@ -47,12 +50,19 @@ if (!(await up())) {
 const heading = (preview, text) => preview.locator(".slidev-layout h1", { hasText: text }).first();
 
 /** Boot the guest page and run the three checks; returns its timings (ms). */
-async function run(ctx, label, query, extra = false) {
+async function run(ctx, label, query, extra = false, evict = false) {
 	const timings = {};
 	const page = await ctx.newPage();
 	page.on("console", (m) => {
 		const t = m.text();
 		if (t.startsWith("[status]") && !t.includes("Downloading")) say(`${label}: ${t}`);
+		if (evict && t.startsWith("[status] mounting")) {
+			evict = false;
+			void page.evaluate(async () => {
+				const c = await caches.open("unslidev-disks");
+				return Promise.all((await c.keys()).map((r) => c.delete(r)));
+			}).then((d) => say(`${label}: deleted ${d.length} cached images while mounting`));
+		}
 		else if (m.type() === "error" && !/favicon|Failed to load resource/.test(t)) say(`${label}: console.error: ${t.slice(0, 300)}`);
 	});
 	page.on("pageerror", (e) => say(`${label}: pageerror: ${e.message}`));
@@ -152,6 +162,20 @@ try {
 		if (!/restored the guest saved/.test(log)) throw new Error("restore: the second page booted fresh instead of restoring");
 		say(`restore: ${log.split("\n").find((l) => /restored the guest saved/.test(l))}`);
 		all.restore = restored.timings;
+		if (process.env.EVICT !== "0") {
+			// The restored page reads the images from the network and then caches them.
+			await restored.page.waitForFunction(async () => (await (await caches.open("unslidev-disks")).keys()).length >= 2, null, { timeout: 5 * 60_000, polling: 1000 });
+			// guest-test.html does not register the app's worker (src/coi.ts does): register it, so the next page reads the cache.
+			await restored.page.evaluate(() => navigator.serviceWorker.register("/coi-sw.js", { scope: "/" }).then((r) =>
+				new Promise((res) => { const w = r.installing ?? r.waiting ?? r.active; if (w.state === "activated") res(); else w.addEventListener("statechange", () => w.state === "activated" && res()); })));
+			await restored.page.close();
+			const ev = await run(ctx, "evict", "cache=0&prefetch=0", false, true);
+			const evLog = await ev.page.evaluate(() => window.guestLog());
+			if (!/disk images from the browser's cache: alpine\.erofs, slidev\.erofs/.test(evLog)) throw new Error("evict: the guest did not read the images from the browser's cache");
+			if (await ev.page.evaluate(async () => (await (await caches.open("unslidev-disks")).keys()).length) !== 0) throw new Error("evict: the cached images were not deleted");
+			say("evict: the guest came up on the network fallback after its cached images were deleted");
+			all.evict = ev.timings;
+		}
 	}
 	console.log("\nPASS");
 } catch (e) {

@@ -15,11 +15,14 @@ withDefaults(
 	{ side: "bottom", pressed: undefined },
 );
 defineEmits<{ click: [event: MouseEvent] }>();
+// Tooltip renders no element, so attributes like data-testid go on the button.
+defineOptions({ inheritAttrs: false });
 </script>
 
 <template>
 	<Tooltip :shortcut="shortcut" :delay="400">
 		<TooltipTrigger
+			v-bind="$attrs"
 			class="btn icon muted"
 			:class="{ small }"
 			:aria-label="label"
