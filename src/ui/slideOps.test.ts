@@ -368,6 +368,22 @@ describe("frontmatter", () => {
 		}
 	});
 
+	it("unhides a bodyless last slide at the end of the file", () => {
+		for (const text of [md("# One", "", "---", "hide: true", "---"), md("# One", "", "---", "hide: true", "---", "")]) {
+			const r = toggleHidden(text, 1);
+			expect(parseSlides(r.text).map((s) => s.no)).toEqual([1, 2]);
+		}
+	});
+
+	it("unhides a bodyless first slide followed by the next slide's frontmatter", () => {
+		const text = md("---", "hide: true", "---", "---", "layout: center", "---", "", "# Two", "");
+		const r = toggleHidden(text, 0);
+		expect(parseSlides(r.text).map((s) => [s.no, s.layout])).toEqual([
+			[1, undefined],
+			[2, "center"],
+		]);
+	});
+
 	it("unhides a slide disabled with disabled: true", () => {
 		const text = md("# A", "", "---", "disabled: true", "---", "", "# B", "");
 		const r = toggleHidden(text, 1);

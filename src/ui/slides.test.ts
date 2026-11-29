@@ -62,4 +62,8 @@ describe("inferredTitle", () => {
 		expect(inferredTitle(md("```js", "# not a heading", "```", "", "## Real", ""))).toBe("Real");
 		expect(inferredTitle(md("Text only", "", "<!--", "# a note", "-->", ""))).toBeUndefined();
 	});
+
+	it("skips hidden slides, as Slidev's loader does", () => {
+		expect(inferredTitle(md("---", "hide: true", "---", "# Cover", "", "---", "", "# Shown", ""))).toBe("Shown");
+	});
 });

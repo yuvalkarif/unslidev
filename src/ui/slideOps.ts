@@ -655,7 +655,10 @@ export function setFrontmatterMany(text: string, index: number, values: FmPatch)
 			if (!b.fm) b.close = "---";
 			b.fm = fm;
 			if (b.sep === null || b.sep.trimEnd() !== "---") b.sep = "---";
-		} else if (b.fm && keepEmptyBlock(b.content)) {
+		} else if (b.fm && (keepEmptyBlock(b.content) || (!b.content.some((l) => l.trim()) && (index === 0 || index === doc.blocks.length - 1)))) {
+			// Also kept on a bodyless first or last slide: without the block there, the slide would vanish
+			// (at the end of the file, or merged into the next slide's frontmatter).
+
 			b.fm = [];
 			b.sep = "---";
 			b.close ??= "---";

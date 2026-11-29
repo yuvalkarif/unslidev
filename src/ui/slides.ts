@@ -215,10 +215,12 @@ const RE_SLIDEV_CODE_BLOCK = /^```[\s\S]+?^```/gm;
  * The deck's title when its headmatter sets none: the first slide's title as
  * @slidev/parser 53.1.0 reads it (parseSlide in core.ts), from its `title` or
  * `name`, else its first heading outside code blocks and presenter notes.
- * loadMarkdown (fs.ts) then sets `headmatter.title ??= slides[0].title`.
+ * loadMarkdown (fs.ts) then sets `headmatter.title ??= slides[0].title`, where
+ * `slides` already leaves out hidden and disabled slides: the title comes from
+ * the first visible slide, while an explicit headmatter title still wins.
  */
 export function inferredTitle(markdown: string): unknown {
-	const first = parseSlides(markdown)[0];
+	const first = parseSlides(markdown).find((s) => !s.hidden);
 	if (!first) return undefined;
 	const fm = first.frontmatter;
 	if (fm.title || fm.name) return fm.title || fm.name;
