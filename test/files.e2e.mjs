@@ -4,7 +4,8 @@
 // synced back into the VM (a restored snapshot, or a fresh boot). Then the
 // edge cases: imports that swap a file for a folder and back, a guest file
 // replaced by one with an older mtime, names with a newline or a leading
-// dash, and a symlinked folder that a save must not follow out of /work.
+// dash, and a symlinked folder that a save or an import must not follow out
+// of /work (a refused import leaves the guest as it was).
 //
 //   pnpm dev            # in another shell (port 5173)
 //   node test/files.e2e.mjs [--keep-cache]
@@ -146,6 +147,17 @@ try {
 	const escaped = await guestSh("[ -e /tmp/evil.txt ] && echo ESCAPED || echo STAYED; rm -f linkdir");
 	if (!escaped.includes("STAYED")) throw new Error(`a save followed linkdir out of /work: ${escaped}`);
 	log("a save into a symlinked folder fails instead of writing outside /work");
+
+	// An import that needs a folder where a symbolic link is fails before the guest loses anything.
+	await guestSh("ln -sfn /tmp linkdir");
+	await page.locator('[aria-label="Import a project zip"] input[type=file]').setInputFiles({ name: "refused.zip", mimeType: "application/zip", buffer: Buffer.from(zipSync({ "slides.md": enc("# Refused\n"), "linkdir/x.md": enc("x") })) });
+	await page.getByRole("button", { name: "Replace project" }).click();
+	await page.getByText("linkdir is a symbolic link").first().waitFor({ timeout: 60_000 });
+	await page.getByRole("alertdialog").waitFor({ state: "detached" });
+	const kept = await guestSh("cat ./-dash.md; echo; grep -c Refused slides.md; [ -e /tmp/x.md ] && echo ESCAPED; rm -f linkdir");
+	if (!kept.includes("dash text") || kept.includes("ESCAPED") || !/^0$/m.test(kept)) throw new Error(`after the refused import: ${kept}`);
+	await page.waitForFunction(() => !document.querySelector(".cm-content")?.textContent?.includes("# Refused"), null, { timeout: 10_000 });
+	log("an import refused by a symlinked folder leaves the guest and the editor as they were");
 
 	// Import: a file "assets" becomes the folder assets/, and back.
 	await importZip("folder.zip", { "slides.md": enc("# Folder\n"), "assets/logo.svg": enc("<svg/>") });

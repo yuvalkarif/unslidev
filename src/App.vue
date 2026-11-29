@@ -8,6 +8,7 @@ import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/vue/tabs";
 import { Toast, ToastClose, ToastDescription, ToastRegion, ToastTitle } from "@ui-sdk/vue/toast";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ENTRY, extName } from "./project/paths.ts";
+import { PartialSaveError } from "./project/store.ts";
 import FileTabs from "./ui/components/FileTabs.vue";
 import FileTree from "./ui/components/FileTree.vue";
 import PromptDialog from "./ui/components/PromptDialog.vue";
@@ -71,8 +72,11 @@ function openFile(path: string, focus = false) {
 	project.openTab(path);
 	if (focus) requestAnimationFrame(() => editor.value?.focus());
 }
-watch(activeFile, (path) => {
-	if (project.isText(path)) editor.value?.openFile(path, project.text(path) ?? "");
+// On a new tab, and when the open file turns text or not (rewritten in another encoding):
+// the editor shows only a text file, and never another file's text in its place.
+watch([activeFile, activeIsText], ([path, text], [oldPath, wasText]) => {
+	if (text) editor.value?.openFile(path, project.text(path) ?? "");
+	else if (path === oldPath && wasText) editor.value?.closeFile(path);
 });
 
 const loaded = ref(false);
@@ -201,7 +205,15 @@ async function save() {
 	try {
 		({ guest } = await project.save());
 	} catch (e) {
-		showToast("Couldn't save to the browser's storage", { description: e instanceof Error ? e.message : String(e), type: "error" });
+		if (e instanceof PartialSaveError && e.entrySaved) {
+			const n = e.lost.length;
+			showToast("Only slides.md could be saved", {
+				description: `The browser's storage (IndexedDB) isn't available: ${n === 1 ? e.lost[0] : `${n} other files`} ${n === 1 ? "is" : "are"} kept in this tab only. Export a zip to keep them.`,
+				type: "error",
+			});
+		} else {
+			showToast("Couldn't save to the browser's storage", { description: e instanceof Error ? e.message : String(e), type: "error" });
+		}
 		return;
 	}
 	if (guest === "synced") showToast("Saved and synced to the VM", { type: "success" });

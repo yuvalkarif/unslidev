@@ -3,7 +3,7 @@
 import { confirm } from "@ui-sdk/vue/alert-dialog";
 import type { ImportedFile } from "../project/archive.ts";
 import { baseName, ENTRY, isTextFile, PROTECTED, safePath } from "../project/paths.ts";
-import type { Project } from "./composables/useProject.ts";
+import { ImportNotStored, type Project } from "./composables/useProject.ts";
 import { prompt } from "./prompt.ts";
 
 type Toast = (title: string, opts?: { description?: string; type?: "success" | "info" | "error" }) => void;
@@ -137,7 +137,13 @@ export function projectActions(project: Project, toast: Toast, open: (path: stri
 			confirmLabel: "Replace project",
 		});
 		if (!yes) return false;
-		await project.replace(files);
+		try {
+			await project.replace(files);
+		} catch (e) {
+			if (!(e instanceof ImportNotStored)) throw e;
+			toast(`Imported ${from}, but couldn't save it`, { description: e.message, type: "error" });
+			return true;
+		}
 		toast(`Imported ${from}`, { description: `${files.length} files`, type: "success" });
 		return true;
 	}

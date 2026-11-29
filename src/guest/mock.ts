@@ -15,6 +15,8 @@ declare global {
 		__mockFs?: Map<string, Uint8Array>;
 		/** Change a file as if something in the guest had (Slidev's side editor, a shell): the page hears of it. */
 		__mockGuestWrite?: (path: string, text: string | null) => void;
+		/** Set: the next project syncs fail with this message before changing anything (the real guest's preflight). */
+		__mockSyncFail?: string;
 	}
 }
 
@@ -163,7 +165,7 @@ export function createMockGuest(): SlidevGuest {
 		start(md, files) {
 			markdown = md;
 			for (const [p, b] of files ?? []) fs.set(p, b);
-			fs.set(ENTRY, toBytes(md));
+			if (!files?.has(ENTRY)) fs.set(ENTRY, toBytes(md));
 			t0 = performance.now();
 			return new Promise<void>((resolve) => {
 				set("checking", "Checking browser support");
@@ -231,6 +233,8 @@ export function createMockGuest(): SlidevGuest {
 			await tick();
 		},
 		async syncProject(files) {
+			await tick();
+			if (window.__mockSyncFail) throw new Error(window.__mockSyncFail);
 			const written: string[] = [], removed: string[] = [];
 			for (const [p, b] of files) {
 				const old = fs.get(p);

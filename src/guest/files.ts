@@ -27,12 +27,13 @@ const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 /** A project path as a shell word that can't be read as an option ("-x" -> './-x'). */
 const qp = (p: string) => q(`./${p}`);
 
-// The project's files: everything but the runtime's directories, plus Slidev's drawings.
+// The project's files: everything but the runtime's directories, plus Slidev's drawings
+// (unless .slidev or drawings is a symbolic link: the scan stays in /work).
 // Names with control characters (a newline made in the terminal) can't be project paths,
 // and are left out, so every listing below can be read a line at a time.
 const PRUNE = `\\( -name node_modules -o -name .vite -o -name .cache -o -name .slidev -o -name .git -o -name '*[[:cntrl:]]*' \\) -prune`;
 const findFiles = () =>
-	`{ find . ${PRUNE} -o -type f ! -name '*.unslidev-tmp' -print0; [ -d .slidev/drawings ] && find .slidev/drawings -name '*[[:cntrl:]]*' -prune -o -type f -print0; true; }`;
+	`{ find . ${PRUNE} -o -type f ! -name '*.unslidev-tmp' -print0; [ ! -L .slidev ] && [ ! -L .slidev/drawings ] && [ -d .slidev/drawings ] && find .slidev/drawings -name '*[[:cntrl:]]*' -prune -o -type f -print0; true; }`;
 /** inode:size:mtime:ctime: a file replaced, even by one with an older mtime, gets a new inode or ctime. */
 const SIG_FORMAT = "%i:%s:%Y:%Z %n";
 
@@ -314,6 +315,19 @@ export function createGuestFiles(host: FilesHost) {
 			const kept = new Map<string, Uint8Array>();
 			for (const p of IMAGE_FILES) if (have.has(p) && !want.has(p)) kept.set(p, await readFile(p));
 
+			// Before anything is removed: every folder a wanted path needs must be one, or a file this sync removes.
+			// (Symbolic links are never listed, so none is removed: one on the way fails the sync here.)
+			const going = new Set(removed);
+			const parents = new Set<string>();
+			for (const p of want.keys()) for (let d = dirName(p); d; d = dirName(d)) if (!going.has(d)) parents.add(d);
+			if (parents.size) {
+				await sh([
+					"while IFS= read -r d; do",
+					`if [ -L "./$d" ]; then echo "$d is a symbolic link" >&2; exit 1; fi`,
+					`if [ -e "./$d" ] && [ ! -d "./$d" ]; then echo "$d is in the way of a folder" >&2; exit 1; fi`,
+					"done",
+				].join("\n"), [...parents].join("\n") + "\n");
+			}
 			if (removed.length) await sh("xargs -0 -r rm -f --", removed.map((p) => `./${p}`).join("\0"));
 			if (write.length) {
 				hasTar ??= (await host.exec("sh", ["-c", "command -v tar"], { user: "root" })).exitCode === 0;

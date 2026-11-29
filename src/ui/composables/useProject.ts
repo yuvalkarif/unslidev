@@ -24,6 +24,14 @@ export interface ProjectHooks {
 	notice?(message: string): void;
 }
 
+/** An import the guest took, but the store didn't: it is in the editor and the VM, and the next Save retries the store. */
+export class ImportNotStored extends Error {
+	constructor(cause: unknown) {
+		super(`It's in the editor and the VM, but the browser's storage didn't take it, so Save tries again: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+		this.name = "ImportNotStored";
+	}
+}
+
 export function useProject(session: GuestSession, hooks: ProjectHooks) {
 	const files = shallowRef(new Map<string, store.StoredFile>());
 	const folders = ref(new Set<string>());
@@ -45,6 +53,10 @@ export function useProject(session: GuestSession, hooks: ProjectHooks) {
 	let storeChain: Promise<void> = Promise.resolve();
 	/** Bumped by every change to the project: a guest sync started before an import won't apply its result after it. */
 	let revision = 0;
+	/** An import the store hasn't taken yet: the next flush replaces the whole store, until one succeeds. */
+	let replacePending = false;
+	/** An import waiting on the guest: the store keeps the previous project until the guest has the new one. */
+	let replacing: Promise<void> | null = null;
 
 	function storeOp(fn: () => Promise<void>): Promise<void> {
 		const run = storeChain.then(fn);
@@ -57,6 +69,14 @@ export function useProject(session: GuestSession, hooks: ProjectHooks) {
 		clearTimeout(storeTimer);
 		storeTimer = undefined;
 		return storeOp(async () => {
+			if (replacing) return; // the import commits (or rolls back) the store when the guest is done
+			if (replacePending) {
+				dirty.clear();
+				// A path changed while hashing is dirty again, and written by the next flush.
+				const all = await Promise.all([...files.value.values()].map((f) => store.makeFile(f.path, f.bytes, f.mtime)));
+				await store.replaceAll(all);
+				replacePending = false;
+			}
 			if (!dirty.size) return;
 			const batch = [...dirty];
 			dirty.clear();
@@ -72,6 +92,8 @@ export function useProject(session: GuestSession, hooks: ProjectHooks) {
 				for (const p of batch) dirty.add(p);
 				throw e;
 			}
+		}).then(() => {
+			storeErrorShown = false;
 		});
 	}
 	function markDirty(paths: Iterable<string>) {
@@ -102,6 +124,7 @@ export function useProject(session: GuestSession, hooks: ProjectHooks) {
 	 * store fails), and the guest result says whether the guest has them too.
 	 */
 	async function save(): Promise<{ guest: "synced" | "queued" | string }> {
+		await replacing;
 		const guestDone = session.flush();
 		await flushStore();
 		const error = await guestDone;
@@ -155,7 +178,8 @@ export function useProject(session: GuestSession, hooks: ProjectHooks) {
 		setFile(p, bytes);
 		session.scheduleFile(p, bytes);
 		const guestDone = session.flush();
-		await persistNow([p]);
+		// The file exists either way: a store failure is reported, not thrown.
+		await persistNow([p]).catch(reportStoreError);
 		await guestDone;
 		return p;
 	}
@@ -175,7 +199,7 @@ export function useProject(session: GuestSession, hooks: ProjectHooks) {
 		}
 		triggerRef(files);
 		const guestDone = session.flush();
-		await persistNow(added.map((f) => f.path));
+		await persistNow(added.map((f) => f.path)).catch(reportStoreError);
 		await guestDone;
 	}
 
@@ -247,31 +271,74 @@ export function useProject(session: GuestSession, hooks: ProjectHooks) {
 		await Promise.all([persistNow(moved.flatMap(([k]) => [k, b + k.slice(a.length)])), guestDone]);
 	}
 
-	/** Replace the whole project (an import), and bring the guest in line. */
+	/**
+	 * Replace the whole project (an import). The guest takes it first: when it
+	 * refuses (a symbolic link in the way, say), the previous project comes
+	 * back and the store never changed. Then the store: when that fails, the
+	 * replacement stays queued and the next Save retries all of it (it throws
+	 * an ImportNotStored). With no guest yet, the store goes first.
+	 */
 	async function replace(list: Array<{ path: string; bytes: Uint8Array }>) {
+		await replacing;
 		const now = Date.now();
 		const next = list.map((f) => ({ path: projectPath(f.path), bytes: f.bytes, hash: "", mtime: now }));
+		const before = { files: files.value, folders: folders.value, tabs: [...tabs.value], active: active.value };
 		const keep = new Set(next.map((f) => f.path));
 		for (const t of [...tabs.value]) if (!keep.has(t)) closeTab(t);
 		for (const p of files.value.keys()) session.forget(p);
 		files.value = new Map(next.map((f) => [f.path, f]));
 		folders.value = new Set();
-		dirty.clear();
 		const rev = ++revision;
 		for (const f of next) {
 			session.markSynced(f.path, f.bytes);
 			if (isTextFile(f.path, f.bytes)) hooks.external(f.path, fromUtf8(f.bytes));
 		}
+		clearTimeout(storeTimer);
 		// Before start() has the guest, it takes the project as it is then (useGuestSession.boot).
 		const guestDone = session.guestOp("syncing the project", (g) => g.syncProject(allFiles()));
-		clearTimeout(storeTimer);
-		const stored = storeOp(async () => {
-			dirty.clear();
-			await store.replaceAll(await Promise.all([...files.value.values()].map((f) => store.makeFile(f.path, f.bytes, f.mtime))));
-		});
-		const [r] = await Promise.all([guestDone, stored]);
-		// The image's own files, unless the project changed again since.
-		if (r?.kept.size && rev === revision) applyGuestChanges([...r.kept].map(([path, bytes]) => ({ path, bytes })));
+		let release!: () => void;
+		replacing = new Promise<void>((r) => (release = r));
+		let r: Awaited<typeof guestDone>;
+		try {
+			r = await guestDone;
+		} catch (e) {
+			rollback(before, next.map((f) => f.path));
+			throw e;
+		} finally {
+			replacing = null;
+			release();
+		}
+		replacePending = true;
+		try {
+			await flushStore();
+		} catch (e) {
+			throw new ImportNotStored(e);
+		} finally {
+			// The image's own files, unless the project changed again since.
+			if (r?.kept.size && rev === revision) applyGuestChanges([...r.kept].map(([path, bytes]) => ({ path, bytes })));
+		}
+	}
+
+	/** Put the project back as it was before an import the guest refused, in the page and (best effort) in the guest. */
+	function rollback(before: { files: Map<string, store.StoredFile>; folders: Set<string>; tabs: string[]; active: string }, imported: string[]) {
+		revision++;
+		for (const p of imported) {
+			session.forget(p);
+			if (!before.files.has(p)) hooks.closed(p);
+		}
+		files.value = before.files;
+		folders.value = before.folders;
+		tabs.value = before.tabs.filter((t) => before.files.has(t));
+		if (!tabs.value.length) tabs.value = [ENTRY];
+		active.value = tabs.value.includes(before.active) ? before.active : tabs.value[0]!;
+		for (const [p, f] of before.files) if (isTextFile(p, f.bytes)) hooks.external(p, fromUtf8(f.bytes));
+		// The store still has the previous project, but for edits it hadn't taken: write every path the import touched.
+		markDirty([...before.files.keys(), ...imported]);
+		void flushStore().catch(reportStoreError);
+		const all = allFiles();
+		void session.guestOp("restoring the project", (g) => g.syncProject(all)).then(() => {
+			for (const [p, bytes] of all) if (files.value.get(p)?.bytes === bytes) session.markSynced(p, bytes);
+		}, () => {});
 	}
 
 	/** Changes made in the guest. The page's own unsent edits win over them. */

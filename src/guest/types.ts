@@ -31,7 +31,7 @@ export interface SlidevGuest {
 	onStatus(cb: (s: GuestStatus) => void): () => void;
 	/** Guest console text (slidev's stdout/stderr, boot lines). */
 	onLog(cb: (text: string) => void): () => void;
-	/** Boot the VM and start Slidev with this slides.md (and these other project files). Resolves once ready. */
+	/** Boot the VM and start Slidev with this slides.md (and these other project files: their slides.md, when given, is used as it is). Resolves once ready. */
 	start(markdown: string, files?: ProjectFiles): Promise<void>;
 	/** Replace slides.md in the guest; Slidev hot-reloads the preview. */
 	writeSlides(markdown: string): Promise<void>;

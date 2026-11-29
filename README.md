@@ -62,7 +62,12 @@ The preview pane shows that dev server. Vite's hot reload, Slidev's layouts,
   polling if `inotifyd` exits. The page's writes, deletes, renames and
   syncs reach the guest one at a time, in order. Projects export and import as
   zip, and import from a GitHub repository, folder or gist; the page
-  fetches them, since the VM has no network.
+  fetches them, since the VM has no network. A zip is checked against its
+  central directory (entry count, sizes, CRCs) before it's offered. An
+  import goes to the guest first, which checks for symbolic links and files
+  in the way before deleting anything; the store takes it only after that,
+  and a Save retries a replacement the store refused. Without IndexedDB,
+  only `slides.md` is kept (in localStorage), and Save says so.
 - **Terminal.** The bottom panel has a shell on a pty in `/work`. Once it
   has been opened, the page stops saving the VM as the warm snapshot.
   Edits to `setup/` or a Vite or UnoCSS config make Slidev restart its

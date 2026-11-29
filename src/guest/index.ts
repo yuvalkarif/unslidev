@@ -499,7 +499,8 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		start(markdown, initial) {
 			if (starting) return starting;
 			project = new Map(initial ?? []);
-			project.set(ENTRY, toBytes(markdown));
+			// The stored bytes as they are: decoding and encoding again would rewrite a deck that isn't UTF-8.
+			if (!project.has(ENTRY)) project.set(ENTRY, toBytes(markdown));
 			stopped = false;
 			t0 = performance.now();
 			const run = async () => {

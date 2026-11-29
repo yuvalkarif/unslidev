@@ -5,7 +5,8 @@
 // upgrades and dropped snapshots.
 //
 // Where IndexedDB is unavailable (some private windows) the store keeps its
-// files in memory, and slides.md alone in localStorage.
+// files in memory, and slides.md alone in localStorage; a write that leaves a
+// file in memory only rejects with a PartialSaveError, so a save says so.
 import { sha256Hex } from "./hash.ts";
 import { ENTRY } from "./paths.ts";
 
@@ -58,12 +59,42 @@ function legacyGet(): string | null {
 		return null;
 	}
 }
-function legacySet(text: string) {
+
+/** Whether localStorage took the deck. */
+function legacySet(text: string): boolean {
 	try {
 		localStorage.setItem(LEGACY_KEY, text);
+		return true;
 	} catch {
-		/* full or blocked */
+		return false; // full or blocked
 	}
+}
+
+/**
+ * A write that only reached memory: without IndexedDB, slides.md goes to
+ * localStorage, and these files are gone when the tab closes.
+ */
+export class PartialSaveError extends Error {
+	readonly lost: string[];
+	/** Whether slides.md was saved (to localStorage). */
+	readonly entrySaved: boolean;
+	constructor(lost: string[], entrySaved: boolean) {
+		const n = lost.length;
+		super(
+			entrySaved
+				? `Only slides.md could be saved: the browser's storage (IndexedDB) isn't available, so ${n === 1 ? lost[0] : `${n} other files`} ${n === 1 ? "is" : "are"} kept in this tab only.`
+				: `The browser's storage isn't available (no IndexedDB, and localStorage refused slides.md): ${n === 1 ? lost[0] : `${n} files`} ${n === 1 ? "is" : "are"} kept in this tab only.`,
+		);
+		this.name = "PartialSaveError";
+		this.lost = lost;
+		this.entrySaved = entrySaved;
+	}
+}
+
+/** In memory only: slides.md goes to localStorage, and every other file put is reported lost. */
+function memoryOnly(put: StoredFile[], entrySaved: boolean | null) {
+	const lost = put.filter((f) => f.path !== ENTRY || entrySaved === false).map((f) => f.path);
+	if (lost.length) throw new PartialSaveError(lost, entrySaved !== false);
 }
 
 export async function makeFile(path: string, bytes: Uint8Array, mtime = Date.now()): Promise<StoredFile> {
@@ -80,15 +111,18 @@ export async function loadAll(): Promise<StoredFile[]> {
 	return req.result.map((f) => ({ ...f, bytes: new Uint8Array(f.bytes) }));
 }
 
-/** Put and delete files in one transaction. */
+/**
+ * Put and delete files in one transaction. Without IndexedDB, rejects with a
+ * PartialSaveError when a file put could only be kept in memory.
+ */
 export async function apply(put: StoredFile[], del: string[] = []): Promise<void> {
 	const entry = put.find((f) => f.path === ENTRY);
-	if (entry) legacySet(new TextDecoder().decode(entry.bytes));
+	const entrySaved = entry ? legacySet(new TextDecoder().decode(entry.bytes)) : null;
 	const db = await open();
 	if (!db) {
 		for (const p of del) memory.delete(p);
 		for (const f of put) memory.set(f.path, f);
-		return;
+		return memoryOnly(put, entrySaved);
 	}
 	const t = db.transaction(FILES, "readwrite");
 	const s = t.objectStore(FILES);
@@ -103,6 +137,8 @@ export async function replaceAll(files: StoredFile[]): Promise<void> {
 	if (!db) {
 		memory.clear();
 		for (const f of files) memory.set(f.path, f);
+		const entry = files.find((f) => f.path === ENTRY);
+		return memoryOnly(files, entry ? legacySet(new TextDecoder().decode(entry.bytes)) : null);
 	} else {
 		const t = db.transaction(FILES, "readwrite");
 		const s = t.objectStore(FILES);

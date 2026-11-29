@@ -25,6 +25,9 @@ export class PathError extends Error {}
  * or with control characters.
  */
 export function projectPath(input: string): string {
+	// Checked as given: trimming would hide a trailing newline or tab.
+	// eslint-disable-next-line no-control-regex
+	if (/[\x00-\x1f\x7f]/.test(input)) throw new PathError(`${JSON.stringify(input)} has control characters`);
 	let p = input.replace(/\\/g, "/").trim();
 	if (p.startsWith("/work/")) p = p.slice(6);
 	else if (p === "/work") p = "";
@@ -36,8 +39,6 @@ export function projectPath(input: string): string {
 		parts.push(seg);
 	}
 	if (!parts.length) throw new PathError("the path is empty");
-	// eslint-disable-next-line no-control-regex
-	if (parts.some((s) => /[\x00-\x1f\x7f]/.test(s))) throw new PathError(`"${input}" has control characters`);
 	if (parts.some((s) => /[<>:"|?*]/.test(s) || s !== s.trim())) throw new PathError(`"${input}" has characters a file name can't have`);
 	const drawings = parts[0] === ".slidev" && parts[1] === "drawings" && parts.length > 2;
 	if (!drawings && parts.some((s) => (IGNORED_DIRS as readonly string[]).includes(s))) throw new PathError(`"${input}" is in a directory the runtime owns`);
