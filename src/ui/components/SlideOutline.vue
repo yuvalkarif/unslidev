@@ -11,10 +11,10 @@ import {
 	MenuSubContent,
 	MenuSubTrigger,
 } from "@ui-sdk/vue/menu";
-import { computed, ref } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { NEW_SLIDE_LAYOUTS } from "../layouts.ts";
 import { slideKeys } from "../outline/keys.ts";
-import { SortableOutline, SortableOutlineItem } from "../outline/sortable.ts";
+import { SortableOutline, SortableOutlineItem, type OrderChangeDetails } from "../outline/sortable.ts";
 import { isHidden } from "../slideOps.ts";
 import { slideNo, type SlideInfo } from "../slides.ts";
 import Icon from "./Icon.vue";
@@ -48,12 +48,37 @@ function onSelect(key: string) {
 	const s = byKey.value.get(key);
 	if (s) emit("select", s);
 }
-function onOrderChange(order: string[], details: { cancel: () => void }) {
+function onOrderChange(order: string[], details: OrderChangeDetails) {
 	const old = order.map((k) => keys.value.indexOf(k));
 	if (old.some((i) => i < 0)) return details.cancel();
-	// Keyboard and pointer moves both leave focus on the moved row, which still carries its old index.
-	const focused = rowOf(document.activeElement);
-	emit("reorder", old, focused ?? old[old.findIndex((o, i) => o !== i)] ?? 0);
+	const moved = details.key === undefined ? -1 : keys.value.indexOf(details.key);
+	if (details.reason === "drag" && details.key !== undefined) settle(details.key);
+	emit("reorder", old, moved >= 0 ? moved : (rowOf(document.activeElement) ?? old[old.findIndex((o, i) => o !== i)] ?? 0));
+}
+
+// On drop the dragged copy disappears before the order changes; glide the row from
+// where the copy last was into its slot.
+const scroller = ref<{ $el: HTMLElement } | null>(null);
+let copyRect: DOMRect | undefined;
+const trackCopy = () => (copyRect = document.querySelector("[data-drag-preview]")?.getBoundingClientRect() ?? copyRect);
+function onPointerdown() {
+	copyRect = undefined;
+	document.addEventListener("pointermove", trackCopy, { passive: true });
+	document.addEventListener("pointerup", () => document.removeEventListener("pointermove", trackCopy), { once: true });
+}
+function settle(key: string) {
+	const from = copyRect;
+	copyRect = undefined;
+	if (!from || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+	void nextTick(() => {
+		const row = [...(scroller.value?.$el.querySelectorAll<HTMLElement>("[data-key]") ?? [])].find((el) => el.dataset.key === key);
+		if (!row) return;
+		const to = row.getBoundingClientRect();
+		row.animate([{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)` }, { transform: "none" }], {
+			duration: 160,
+			easing: "cubic-bezier(0.2, 0, 0, 1)",
+		});
+	});
 }
 
 // The context menu is shared by every row: remember which row it opened on.
@@ -93,7 +118,7 @@ const metaOf = (s: SlideInfo) => (s.no === null ? "hidden" : (s.layout ?? (s.ind
 <template>
 	<div class="outline-wrap">
 		<Menu @action="run" @open-change="(o: boolean) => emit('menuOpen', o)">
-			<MenuContextTrigger class="outline-scroll" aria-label="Slide actions" @contextmenu.capture="onContext" @keydown.capture="onKeydownCapture">
+			<MenuContextTrigger ref="scroller" class="outline-scroll" @pointerdown="onPointerdown" aria-label="Slide actions" @contextmenu.capture="onContext" @keydown.capture="onKeydownCapture">
 				<SortableOutline
 					v-slot="{ state }"
 					class="outline"
@@ -105,9 +130,11 @@ const metaOf = (s: SlideInfo) => (s.no === null ? "hidden" : (s.layout ?? (s.ind
 					@select="onSelect"
 					@order-change="onOrderChange"
 				>
-					<template v-for="key in state.order" :key="key">
+					<!-- Only moves animate: rows added or removed appear and go at once. -->
+					<TransitionGroup name="row" :css="false">
 						<SortableOutlineItem
-							v-if="byKey.get(key)"
+							v-for="key in state.order.filter((k) => byKey.has(k))"
+							:key="key"
 							:value="key"
 							:label="byKey.get(key)!.title || 'Untitled'"
 							class="item"
@@ -118,13 +145,14 @@ const metaOf = (s: SlideInfo) => (s.no === null ? "hidden" : (s.layout ?? (s.ind
 							}"
 							:data-no="byKey.get(key)!.no ?? undefined"
 							:data-index="byKey.get(key)!.index"
+							:data-key="key"
 						>
 							<span class="slide-no no">{{ slideNo(byKey.get(key)!.no) }}</span>
 							<span class="title">{{ byKey.get(key)!.title || "Untitled" }}</span>
 							<span class="meta">{{ metaOf(byKey.get(key)!) }}</span>
 							<span class="caret" aria-hidden="true" title="Cursor is in this slide" />
 						</SortableOutlineItem>
-					</template>
+					</TransitionGroup>
 				</SortableOutline>
 			</MenuContextTrigger>
 			<MenuContent data-testid="outline-menu">
@@ -198,13 +226,14 @@ const metaOf = (s: SlideInfo) => (s.no === null ? "hidden" : (s.layout ?? (s.ind
 	border-radius: 6px;
 	cursor: pointer;
 	color: var(--fg);
+	/* Vertical touch drags still scroll the list; a pointer or a sideways start drags. */
 	touch-action: pan-y;
 	user-select: none;
 	transition:
 		background-color var(--fast) var(--ease),
 		color var(--fast) var(--ease);
 }
-.item:hover {
+.outline:not([data-dragging]) .item:hover {
 	background: var(--bg-3);
 	color: var(--fg-strong);
 }
@@ -229,10 +258,39 @@ const metaOf = (s: SlideInfo) => (s.no === null ? "hidden" : (s.layout ?? (s.ind
 		var(--shadow-float);
 	z-index: 1;
 }
-.item[data-dragging] {
-	transform: translate(var(--drag-x, 0), var(--drag-y, 0));
+/* Neighbours slide out of the way of a moving row. */
+.row-move {
+	transition: transform 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+.outline[data-dragging],
+.outline[data-dragging] .item {
 	cursor: grabbing;
-	transition: none;
+}
+/* A pointer drag carries a copy above the page; the row itself marks where it will land. */
+.item[data-dragging]:not([data-drag-preview]) {
+	background: transparent;
+	box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.item[data-dragging]:not([data-drag-preview]) > * {
+	visibility: hidden;
+}
+/* The copy snapshots the row's colours inline, possibly mid hover transition. */
+.item[data-drag-preview] {
+	background: var(--bg-4) !important;
+	color: var(--fg-strong);
+	box-shadow:
+		0 0 0 1px var(--accent),
+		var(--shadow-float);
+	cursor: grabbing;
+}
+/* A resize handle's hit area overlaps the list's bottom edge, where auto-scroll should run fastest. */
+:global(body:has(.outline[data-dragging]) [data-slot="resizable-handle"]) {
+	pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+	.row-move {
+		transition: none;
+	}
 }
 .item.hidden .title {
 	color: var(--fg-muted);

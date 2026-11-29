@@ -332,19 +332,103 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 		assert(JSON.stringify(await titles()) === JSON.stringify(original), `back in order: ${JSON.stringify(await titles())}`);
 	});
 
-	await check("dragging a slide in the outline reorders slides.md", async () => {
+	// Every animation frame, note the outline's order, so a drop that flashes the old order shows up.
+	const recordOrders = () =>
+		page.evaluate(() => {
+			window.__orders = [];
+			const tick = () => {
+				const order = [...document.querySelectorAll('[data-testid="outline"] .item .title')].map((e) => e.textContent).join("|");
+				if (window.__orders.at(-1) !== order) window.__orders.push(order);
+				window.__ordersRaf = requestAnimationFrame(tick);
+			};
+			tick();
+		});
+	const stopOrders = () => page.evaluate(() => (cancelAnimationFrame(window.__ordersRaf), window.__orders));
+
+	await check("dragging a slide in the outline reorders slides.md, without flashing the old order", async () => {
 		const a = await row(1).boundingBox();
 		const b = await row(3).boundingBox();
+		await recordOrders();
 		await page.mouse.move(a.x + 40, a.y + a.height / 2);
 		await page.mouse.down();
 		await page.mouse.move(a.x + 40, a.y + a.height, { steps: 4 });
 		await page.mouse.move(b.x + 40, b.y + b.height / 2 + 6, { steps: 10 });
+		// A copy follows the pointer above the page; the row stays in the list as the drop placeholder.
+		const during = await page.evaluate(() => ({
+			copy: document.querySelector("[data-drag-preview]")?.querySelector(".title")?.textContent,
+			placeholder: [...document.querySelectorAll('[data-testid="outline"] .item')].findIndex((e) => e.hasAttribute("data-dragging")),
+		}));
+		assert(during.copy === original[1], `dragged copy: ${during.copy}`);
+		assert(during.placeholder === 3, `placeholder at ${during.placeholder}, expected 3`);
 		await page.mouse.up();
 		await waitTitle(3, original[1]);
+		await page.waitForTimeout(300);
+		const orders = (await stopOrders()).map((o) => o.split("|").indexOf(original[1]));
+		// The dragged slide only ever moves down: 1, 2, 3 and never back once dropped.
+		assert(
+			orders.every((pos, i) => i === 0 || pos > orders[i - 1]),
+			`positions of the dragged slide over time: ${orders.join(", ")}`,
+		);
+		assert(!(await page.locator("[data-drag-preview]").count()), "the copy is gone after the drop");
 		const doc = await saved();
 		assert(doc.indexOf(`# ${original[2]}`) < doc.indexOf(`# ${original[1]}`), "slides.md follows the outline");
 		await undo();
 		await waitTitle(1, original[1]);
+	});
+
+	await check("a tiny wobble on press selects instead of dragging", async () => {
+		// Let the editor's cursor, moved by the last undo, finish steering the preview.
+		await page.waitForTimeout(500);
+		const a = await row(2).boundingBox();
+		await page.mouse.move(a.x + 40, a.y + a.height / 2);
+		await page.mouse.down();
+		await page.mouse.move(a.x + 42, a.y + a.height / 2 + 2, { steps: 2 });
+		assert(!(await page.locator("[data-drag-preview]").count()), "a 2px move shouldn't start a drag");
+		await page.mouse.up();
+		await page
+			.waitForFunction(() => document.querySelectorAll('[data-testid="outline"] .item')[2]?.hasAttribute("data-selected"), null, { timeout: 2000 })
+			.catch(async () => {
+				const state = await page.evaluate(() => [...document.querySelectorAll('[data-testid="outline"] .item')].map((e) => `${e.querySelector(".title").textContent}${e.hasAttribute("data-selected") ? "*" : ""}${e.hasAttribute("data-dragging") ? "D" : ""}`));
+				throw new Error(`row 3 should be selected: ${state.join(", ")} / ${await page.getByTestId("slide-counter").innerText()}`);
+			});
+		assert(JSON.stringify(await titles()) === JSON.stringify(original), "order unchanged");
+	});
+
+	await check("dragging in a long outline scrolls it near the edge and drops in the scrolled place", async () => {
+		await page.locator(".cm-content").click();
+		await page.keyboard.press("Control+End");
+		let extra = "";
+		for (let i = 0; i < 40; i++) extra += `\n\n---\n\n# Extra ${i}\n`;
+		await page.keyboard.insertText(extra);
+		await waitCount(original.length + 40);
+		const scroller = page.locator(".outline-scroll");
+		await scroller.evaluate((el) => (el.scrollTop = 0));
+		const box = await scroller.boundingBox();
+		const a = await row(1).boundingBox();
+		await recordOrders();
+		await page.mouse.move(a.x + 40, a.y + a.height / 2);
+		await page.mouse.down();
+		// Right at the bottom edge, where the console's resize handle used to swallow the pointer.
+		await page.mouse.move(a.x + 40, box.y + box.height - 3, { steps: 20 });
+		await page.waitForFunction(() => document.querySelector(".outline-scroll").scrollTop > 200, null, { timeout: 3000 });
+		// Back out of the edge so scrolling stops, then drop.
+		await page.mouse.move(a.x + 40, box.y + box.height / 2, { steps: 10 });
+		await page.waitForTimeout(100);
+		const target = await page.evaluate(() => [...document.querySelectorAll('[data-testid="outline"] .item')].findIndex((e) => e.hasAttribute("data-dragging")));
+		assert(target > 10, `placeholder after scrolling: ${target}`);
+		await page.evaluate(() => (window.__orders = window.__orders.slice(-1)));
+		await page.mouse.up();
+		await waitTitle(target, original[1]);
+		await page.waitForTimeout(300);
+		const positions = (await stopOrders()).map((o) => o.split("|").indexOf(original[1]));
+		assert(
+			positions.every((p) => p === target),
+			`the dropped slide should stay at ${target}: ${positions.join(", ")}`,
+		);
+		await undo();
+		await waitTitle(1, original[1]);
+		await undo();
+		await waitCount(original.length);
 	});
 
 	await check("slide properties panel writes layout, class and notes", async () => {

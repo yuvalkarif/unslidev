@@ -5,10 +5,13 @@
 import { createChange, createReorder, createRovingFocus, definePrimitive, type ChangeDetails, type ReorderDraft, type ReorderReason } from "@ui-sdk/core";
 import { createParts } from "@ui-sdk/vue/primitive";
 
+/** `key` is the item that was picked up and moved. */
+export type OrderChangeDetails = ChangeDetails<ReorderReason> & { key?: string };
+
 type SortableOptions = {
 	order?: string[];
 	defaultOrder?: string[];
-	onOrderChange?: (order: string[], details: ChangeDetails<ReorderReason>) => void;
+	onOrderChange?: (order: string[], details: OrderChangeDetails) => void;
 	selected?: string | null;
 	onSelect?: (key: string) => void;
 };
@@ -37,7 +40,10 @@ const sortable = definePrimitive({
 			slot: "item",
 			key: "order",
 			draft: "moving",
-			set: (value, details) => change("order", value, details),
+			set: (value, details) => change("order", value, { ...details, key: context.store.get().moving?.key }),
+			// The list scrolls: drag a copy above the page so it isn't clipped, and scroll near the edges.
+			preview: true,
+			createAutoScroll: { edge: 40, speed: 14 },
 			label: (key) => context.props<{ label?: string }>("item", key)?.label,
 		});
 		return {
@@ -49,11 +55,11 @@ const sortable = definePrimitive({
 		};
 	},
 	slots: (slot) => ({
-		root: slot<{}, { order: string[] }>({
-			state: (state, part) => ({ order: part.api.reorder.order(state) }),
+		root: slot<{}, { order: string[]; dragging: boolean }>({
+			state: (state, part) => ({ order: part.api.reorder.order(state), dragging: !!state.moving?.pointer }),
 			role: "listbox",
 			keys: { none: "Each option handles the arrows, Home, End, Space and Enter itself." },
-			attrs: () => ({ "aria-roledescription": "sortable list" }),
+			attrs: (state) => ({ "aria-roledescription": "sortable list", "data-dragging": state.moving?.pointer ? "" : undefined }),
 		}),
 		item: slot<{ value: string; label?: string }, { selected: boolean; grabbed: boolean; dragging: boolean }>({
 			props: { value: "string", label: "string" },
