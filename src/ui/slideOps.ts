@@ -5,6 +5,7 @@
 // result into one minimal replacement, so the editor applies it as a single
 // undoable transaction and unchanged text keeps its position.
 import { isAlias, isCollection, isMap, isNode, isPair, isScalar, parseDocument, type Document, type Pair, type YAMLMap } from "yaml";
+import { resolveDeckConfig } from "./deckConfig.ts";
 import { isHidden, parseSlides, yamlFence } from "./slides.ts";
 
 export { isHidden };
@@ -276,30 +277,15 @@ function splitYaml(lines: string[]): { deck: string[]; own: string[] } {
 
 const asMap = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
-/** Settings whose maps Slidev merges key by key across `config:` and the top level. */
-const MERGED_KEYS = ["fonts", "drawings", "htmlAttrs", "themeConfig"];
-
-/**
- * The deck settings a headmatter sets, resolved as Slidev 53.1.0 does
- * (resolveConfig in @slidev/parser): `{ ...headmatter.config, ...headmatter }`,
- * with fonts, drawings, htmlAttrs and themeConfig merged key by key.
- */
-function effectiveConfig(h: Record<string, unknown>): Record<string, unknown> {
-	const config = asMap(h.config);
-	const out: Record<string, unknown> = { ...config, ...h };
-	for (const k of MERGED_KEYS) if (k in config || k in h) out[k] = { ...asMap(config[k]), ...asMap(h[k]) };
-	return out;
-}
-
 const show = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
 
 /**
  * The headmatter of a slide that becomes first: the deck's settings followed by
- * its own keys. A key both set with different values would lose one of them,
- * so the op is refused instead.
+ * its own keys. Its keys that Slidev reads as deck settings there, like
+ * `transition` or `title`, would change the whole deck, so the op is refused
+ * when any setting Slidev resolves (defaults included) would come out different.
  */
 function mergeYaml(deck: string[], own: string[]): string[] {
-	if (!deck.length) return own;
 	if (!own.length) return deck;
 	const d = parseYaml(deck, "The deck's headmatter");
 	const o = parseYaml(own, "The new first slide's frontmatter");
@@ -317,17 +303,24 @@ function mergeYaml(deck: string[], own: string[]): string[] {
 		}
 		kept.push(p);
 	}
-	// A key the slide brings can still change a deck setting the deck only sets under `config:`.
-	const before = effectiveConfig(dj);
-	const after = effectiveConfig({ ...dj, ...oj });
+	const before = resolveDeckConfig(dj);
+	const after = resolveDeckConfig({ ...dj, ...oj });
 	for (const k of DECK_KEYS) {
-		if (k === "config" || !(k in before) || JSON.stringify(before[k]) === JSON.stringify(after[k])) continue;
+		if (k === "config" || JSON.stringify(before[k]) === JSON.stringify(after[k])) continue;
+		const ownKey = k in oj ? k : `config.${k}`;
 		const ownValue = k in oj ? oj[k] : (asMap(oj.config)[k] ?? after[k]);
+		const deckSide =
+			k in dj
+				? `The deck sets ${k}: ${show(dj[k])}`
+				: k in asMap(dj.config)
+					? `The deck sets config.${k}: ${show(asMap(dj.config)[k])}`
+					: `The deck leaves ${k} at Slidev's default${before[k] === undefined ? "" : ` (${show(before[k])})`}`;
 		throw new Error(
-			`The deck sets ${k in dj ? "" : "config."}${k}: ${show(k in dj ? dj[k] : asMap(dj.config)[k])} and the slide that would become first sets ${k in oj ? "" : "config."}${k}: ${show(ownValue)}. ` +
-				"Both live in the first slide's headmatter, so one would be lost. Change or remove one of them first.",
+			`${deckSide} and the slide that would become first sets ${ownKey}: ${show(ownValue)}. ` +
+				"In the first slide's headmatter it would apply to the whole deck. Change or remove one of them first.",
 		);
 	}
+	if (!deck.length) return own;
 	const da = refsOf(itemsOf(d)).anchors;
 	const or = refsOf(kept);
 	if ([...or.anchors].some((a) => da.has(a)) || [...or.aliases].some((a) => !or.anchors.has(a))) throw new Error(ALIAS_SPLIT);
@@ -562,7 +555,7 @@ export function duplicateSlide(text: string, index: number): OpResult {
 	if (index === 0) {
 		if (!copy.fm && yamlFence(copy.content)) throw new Error(FENCED_HEAD);
 		const own = split.parts().own;
-		copy.fm = own.length ? own : null;
+		copy.fm = own.length ? own : keepEmptyBlock(copy.content);
 		copy.close = "---";
 		copy.sep = "---";
 	}
@@ -643,8 +636,10 @@ export function setFrontmatterMany(text: string, index: number, values: FmPatch)
 		if (!RE_FENCE_OPEN.test(b.content[fence.open]) || !RE_FENCE_CLOSE.test(b.content[fence.close]))
 			throw new Error(`${what} is a \`\`\`yaml block that shares its lines with other text. Edit it in slides.md.`);
 		const lines = patchYaml(b.content.slice(fence.open + 1, fence.close), patch, what);
-		if (lines.length) b.content.splice(fence.open + 1, fence.close - fence.open - 1, ...lines);
-		else b.content.splice(fence.open, fence.close - fence.open + 1 + (b.content[fence.close + 1]?.trim() === "" ? 1 : 0));
+		const rest = b.content.slice(fence.close + 1);
+		// Emptied, the block goes, unless a ```yaml example right after it would then be read as the frontmatter.
+		if (lines.length || keepEmptyBlock(rest)) b.content.splice(fence.open + 1, fence.close - fence.open - 1, ...lines);
+		else b.content.splice(fence.open, fence.close - fence.open + 1 + (rest[0]?.trim() === "" ? 1 : 0));
 	} else {
 		const fm = patchYaml(b.fm ?? [], patch, what);
 		if (fm.length) {

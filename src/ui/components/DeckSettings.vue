@@ -9,7 +9,8 @@ import { NumberInput, NumberInputControl, NumberInputDecrement, NumberInputGroup
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@ui-sdk/vue/select";
 import { Switch, SwitchThumb } from "@ui-sdk/vue/switch";
 import { onMounted, reactive, ref, watch } from "vue";
-import { colorSchemaValue, deckColorSchema, FALLBACK_THEMES, loadThemes, TRANSITIONS } from "../layouts.ts";
+import { deckForm, deckPatch, type DeckForm, type FontKey } from "../deckConfig.ts";
+import { FALLBACK_THEMES, loadThemes, TRANSITIONS } from "../layouts.ts";
 import { getFrontmatter, type FmPatch } from "../slideOps.ts";
 import Icon from "./Icon.vue";
 
@@ -33,103 +34,21 @@ const RECORD = [
 	{ value: "false", label: "Never" },
 ];
 
-interface Form {
-	theme: string;
-	title: string;
-	sans: string;
-	serif: string;
-	mono: string;
-	aspectRatio: string;
-	colorSchema: string;
-	transition: string;
-	drawingsEnabled: boolean;
-	drawingsPersist: boolean;
-	record: string;
-	lineNumbers: boolean;
-	mdc: boolean;
-	canvasWidth: number | null;
-}
-const form = reactive<Form>(blank());
-let base: Form = blank();
+const form = reactive<DeckForm>(deckForm({}).form);
+let base: DeckForm = { ...form };
+let fontLists: Record<FontKey, boolean> = { sans: false, serif: false, mono: false };
 
-function blank(): Form {
-	return {
-		theme: "",
-		title: "",
-		sans: "",
-		serif: "",
-		mono: "",
-		aspectRatio: "",
-		colorSchema: "auto",
-		transition: "",
-		drawingsEnabled: true,
-		drawingsPersist: false,
-		record: "dev",
-		lineNumbers: false,
-		mdc: false,
-		canvasWidth: null,
-	};
-}
-
-// Fonts written as YAML lists are shown joined and written back as lists.
-let fontLists: Record<"sans" | "serif" | "mono", boolean> = { sans: false, serif: false, mono: false };
-
+// Each field shows the setting Slidev uses, from the top level or `config:`.
 function load() {
-	const fm = getFrontmatter(props.doc, 0);
-	const s = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : "");
-	const map = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
-	const fonts = map(fm.fonts);
-	const drawings = map(fm.drawings);
-	const font = (k: "sans" | "serif" | "mono") => (Array.isArray(fonts[k]) ? (fonts[k] as unknown[]).map(s).join(", ") : s(fonts[k]));
-	fontLists = { sans: Array.isArray(fonts.sans), serif: Array.isArray(fonts.serif), mono: Array.isArray(fonts.mono) };
-	Object.assign(form, {
-		theme: s(fm.theme),
-		title: s(fm.title),
-		sans: font("sans"),
-		serif: font("serif"),
-		mono: font("mono"),
-		aspectRatio: s(fm.aspectRatio),
-		colorSchema: deckColorSchema(fm),
-		transition: s(fm.transition),
-		drawingsEnabled: drawings.enabled !== false,
-		drawingsPersist: !!drawings.persist,
-		record: fm.record === undefined || fm.record === null ? "dev" : s(fm.record),
-		lineNumbers: !!fm.lineNumbers,
-		mdc: !!fm.mdc,
-		canvasWidth: typeof fm.canvasWidth === "number" ? fm.canvasWidth : null,
-	} satisfies Form);
+	const loaded = deckForm(getFrontmatter(props.doc, 0));
+	Object.assign(form, loaded.form);
+	fontLists = loaded.fontLists;
 	base = { ...form };
 }
 watch(open, (o) => o && load(), { immediate: true });
 
-function changed<K extends keyof Form>(k: K) {
-	return form[k] !== base[k];
-}
-
-// Only the edited keys go into the patch, nested ones by path, so the rest of
-// `fonts` or `drawings` (a provider, a custom persist path) stays as written.
 function save() {
-	const out: FmPatch = {};
-	for (const k of ["theme", "title", "aspectRatio", "transition"] as const) if (changed(k)) out[k] = form[k].trim() || null;
-	if (changed("colorSchema")) out.colorSchema = colorSchemaValue(getFrontmatter(props.doc, 0), form.colorSchema);
-	if (changed("record")) out.record = form.record === "dev" ? null : form.record === "true" ? true : form.record === "false" ? false : form.record;
-	if (changed("lineNumbers")) out.lineNumbers = form.lineNumbers || null;
-	if (changed("mdc")) out.mdc = form.mdc || null;
-	if (changed("canvasWidth")) out.canvasWidth = form.canvasWidth;
-	for (const k of ["sans", "serif", "mono"] as const) {
-		if (!changed(k)) continue;
-		const v = form[k].trim();
-		out[`fonts.${k}`] = !v
-			? null
-			: fontLists[k]
-				? v
-						.split(",")
-						.map((f) => f.trim())
-						.filter(Boolean)
-				: v;
-	}
-	if (changed("drawingsEnabled")) out["drawings.enabled"] = form.drawingsEnabled ? null : false;
-	if (changed("drawingsPersist")) out["drawings.persist"] = form.drawingsPersist || null;
+	const out: FmPatch = deckPatch(getFrontmatter(props.doc, 0), base, form, fontLists);
 	if (Object.keys(out).length) emit("save", out);
 	open.value = false;
 }

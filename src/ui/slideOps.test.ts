@@ -485,9 +485,34 @@ describe("deck defaults on the first slide", () => {
 		expect(() => moveSlide(nested, 1, 0)).toThrow(/config\.transition: fade.*transition: slide-left/);
 		const fonts = md("---", "config:", "  fonts:", "    sans: Inter", "---", "# One", "", "---", "fonts:", "  sans: Roboto", "---", "", "# Two", "");
 		expect(() => moveSlide(fonts, 1, 0)).toThrow(/fonts/);
-		// A setting the deck doesn't make yet is still the slide's to bring.
+		// A setting the deck leaves at Slidev's default would change too.
 		const other = md("---", "config:", "  transition: fade", "---", "# One", "", "---", "fonts:", "  sans: Roboto", "---", "", "# Two", "");
-		expect(parseSlides(moveSlide(other, 1, 0).text)[0].frontmatter).toEqual({ config: { transition: "fade" }, fonts: { sans: "Roboto" } });
+		expect(() => moveSlide(other, 1, 0)).toThrow(/default.*fonts/);
+	});
+
+	it("refuses when a per-slide setting would become the deck's default", () => {
+		// No deck transition: Slidev's default is none, and slide 2's slide-left would apply to every slide.
+		const implicit = md("---", "theme: seriph", "---", "# One", "", "---", "transition: slide-left", "---", "", "# Two", "");
+		expect(() => moveSlide(implicit, 1, 0)).toThrow(/default \(null\).*transition: slide-left/);
+		expect(() => deleteSlide(implicit, 0)).toThrow(/transition/);
+		// The same without any headmatter, and for the other keys both levels read: title and clickAnimation.
+		const bare = md("# One", "", "---", "transition: slide-left", "---", "", "# Two", "");
+		expect(() => moveSlide(bare, 1, 0)).toThrow(/transition/);
+		for (const fm of ["title: Intro", "clickAnimation: fade"]) {
+			const t = md("---", "theme: seriph", "---", "# One", "", "---", fm, "---", "", "# Two", "");
+			expect(() => moveSlide(t, 1, 0)).toThrow(new RegExp(fm.split(":")[0]));
+		}
+		// A value equal to Slidev's default changes nothing.
+		const same = md("# One", "", "---", "lineNumbers: false", "---", "", "# Two", "");
+		expect(parseSlides(moveSlide(same, 1, 0).text)[0].frontmatter).toEqual({ lineNumbers: false });
+	});
+
+	it("still moves a slide whose keys are its own", () => {
+		const own = md("---", "theme: seriph", "---", "# One", "", "---", "layout: image", "image: /a.png", "class: big", "---", "", "# Two", "");
+		const r = moveSlide(own, 1, 0);
+		expect(parseSlides(r.text).map((s) => s.frontmatter)).toEqual([{ theme: "seriph", layout: "image", image: "/a.png", class: "big" }, {}]);
+		const bare = md("# One", "", "---", "layout: cover", "---", "", "# Two", "");
+		expect(parseSlides(moveSlide(bare, 1, 0).text)[0].frontmatter).toEqual({ layout: "cover" });
 	});
 
 	it("allows the move when both values agree", () => {
@@ -584,6 +609,20 @@ describe("an emptied --- block above a ```yaml example", () => {
 		const r = moveSlide(text, 0, 1);
 		expect(r.text).toBe(md("---", "theme: seriph", "---", "", "# Two", "", "---", "---", ...example, ""));
 		expect(parseSlides(r.text).map((s) => s.frontmatter)).toEqual([{ theme: "seriph" }, {}]);
+	});
+
+	it("is kept on a copy of the first slide whose keys all stay with the deck", () => {
+		const text = md("---", "theme: seriph", "---", ...example, "", "# One", "");
+		const r = duplicateSlide(text, 0);
+		expect(r.text).toBe(md("---", "theme: seriph", "---", ...example, "", "# One", "", "---", "---", ...example, "", "# One", ""));
+		expect(parseSlides(r.text).map((s) => s.frontmatter)).toEqual([{ theme: "seriph" }, {}]);
+	});
+
+	it("keeps an emptied ```yaml frontmatter block when a second ```yaml block follows it", () => {
+		const text = md("# One", "", "---", "", "```yaml", "class: big", "```", "", ...example, "", "---", "", "# Three", "");
+		const r = setFrontmatter(text, 1, "class", null);
+		expect(r.text).toBe(md("# One", "", "---", "", "```yaml", "```", "", ...example, "", "---", "", "# Three", ""));
+		expect(parseSlides(r.text).map((s) => s.frontmatter)).toEqual([{}, {}, {}]);
 	});
 
 	it("is still removed when no ```yaml block follows it", () => {
