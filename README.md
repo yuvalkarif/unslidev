@@ -1,25 +1,21 @@
 # unslidev
 
-**Try it: https://yuvalkarif.github.io/unslidev/** (Chrome or Edge 137+; the
-first start takes a couple of minutes).
+An online [Slidev](https://github.com/slidevjs/slidev) editor that runs the
+real Slidev dev server in your browser tab, inside a Linux kernel compiled to
+WebAssembly by [unkernel](https://github.com/pithings/unkernel).
 
-Each open pull request is also deployed, at
-`https://yuvalkarif.github.io/unslidev/pr/<number>/`, and a comment on the PR
-links it.
+Try it at **https://yuvalkarif.github.io/unslidev/**. It needs Chrome or Edge
+137 or later, and the first start takes about two minutes.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
-  <img alt="The unslidev editor: the slide list, slides.md in CodeMirror, and the Slidev preview showing the cover slide" src="docs/screenshot-light.png">
+  <img alt="The unslidev editor with the slide list, slides.md in CodeMirror, and the Slidev preview showing the cover slide" src="docs/screenshot-light.png">
 </picture>
-
-An online [Slidev](https://github.com/slidevjs/slidev) editor where the real
-Slidev dev server runs in your browser tab, inside a Linux kernel compiled to
-WebAssembly ([unkernel](https://github.com/pithings/unkernel)).
 
 There is no backend. The page boots Alpine Linux in a Web Worker, mounts a
 disk image with Node.js and `@slidev/cli`, and runs `slidev dev` in the VM.
-The preview pane shows that dev server, so Vite's hot reload and Slidev's
-layouts, `v-click` and Shiki highlighting all run as they would on your laptop.
+The preview pane shows that dev server. Vite's hot reload, Slidev's layouts,
+`v-click`, and Shiki highlighting all behave as they do on your laptop.
 
 ```
 ┌──────────── browser tab ─────────────────────────────────────────────┐
@@ -34,91 +30,104 @@ layouts, `v-click` and Shiki highlighting all run as they would on your laptop.
 
 ## How it works
 
-- **Kernel and distro.** The `unkernel` SDK boots its kernel bundle with the
-  Alpine image from its GitHub release (`public/images/alpine.erofs`). The
-  VM has no network.
-- **Slidev runtime image.** `image/build.sh` builds `public/images/slidev.erofs`,
-  an erofs image (zstd) holding Node.js for `linux-arm64-musl`, Alpine's
-  `libstdc++`/`libgcc`, and `node_modules` for `@slidev/cli`, installed on
-  the host with `npm --os=linux --cpu=arm64 --libc=musl`. The guest mounts it
-  at `/opt/slidev`, with an overlay at `/work` where `slides.md` lives.
+- **Kernel and distro.** The `unkernel` SDK boots its kernel with the Alpine
+  image from the unkernel GitHub release, `public/images/alpine.erofs`. The VM
+  has no network.
+- **Slidev image.** `image/build.sh` builds `public/images/slidev.erofs`, a
+  zstd-compressed erofs image. It holds Node.js for `linux-arm64-musl`,
+  Alpine's `libstdc++` and `libgcc`, and `node_modules` for `@slidev/cli`.
+  The host installs those modules with
+  `npm --os=linux --cpu=arm64 --libc=musl`. The guest mounts the image at
+  `/opt/slidev`, with an overlay at `/work` that holds `slides.md`.
 - **Preview relay.** Slidev runs with `--base /vm/<vmId>/3030/`. A service
-  worker (`public/vm-sw.js`) answers that path by asking the page, which
-  calls `vm.fetch()` on the guest's port 3030. Vite's HMR WebSocket goes
-  through a shim (`public/vm-ws.js`) and `vm.connect()`. Both are adapted
-  from unkernel's own guest preview (MIT).
-- **Editing.** Each edit, debounced, is written to `/work/slides.md` in the
-  guest (temp file and rename), and Slidev hot-updates the preview. The
-  outline is parsed in the page with Slidev's slide-splitting rules, and
-  clicking a slide or moving the cursor drives the deck through
+  worker, `public/vm-sw.js`, answers that path by asking the page, and the
+  page calls `vm.fetch()` on the guest's port 3030. Vite's HMR WebSocket goes
+  through a shim, `public/vm-ws.js`, and `vm.connect()`. Both files come from
+  unkernel's own guest preview, under its MIT license.
+- **Editing.** The page debounces each edit and writes it to
+  `/work/slides.md` in the guest through a temp file and a rename. Slidev
+  then hot-updates the preview. The page splits the outline with Slidev's own
+  slide rules. Clicking a slide or moving the cursor moves the deck through
   `__slidev__.nav`.
 - **Warm image.** At build time, `image/warm.mjs` boots the image in unkernel
   under Node, runs Slidev on the sample deck, and bakes Vite's optimized
   dependencies and Node's compile cache into `/app`. `image/manifest.mjs`
-  records the images' sizes and hashes, and the guest checks them at boot.
-- **Warm starts.** Once the preview has loaded, the VM is snapshotted to
-  IndexedDB, and the snapshot is checked by size and SHA-256 before use. The
-  next visit restores it instead of booting and starting Slidev again.
+  records each image's size and hash, and the guest checks them at boot.
+- **Warm starts.** Once the preview loads, the page saves a snapshot of the VM
+  to IndexedDB. On the next visit it checks the snapshot's size and SHA-256,
+  then restores it instead of booting and starting Slidev again.
 
-Measured in headless Chrome 151 on an 8-core Linux box:
+Measured in headless Chrome 151 on an 8-core Linux machine:
 
 | | Slidev ready | First slide rendered |
 |---|---|---|
-| First visit (fresh boot) | about 50 s | about 140 s |
-| Later visits (snapshot restore) | about 5 s | about 10 s |
+| First visit, fresh boot | about 50 s | about 140 s |
+| Later visits, snapshot restore | about 5 s | about 10 s |
 
-After that, edits reach the preview by HMR in about 1–5 s.
+After that, an edit reaches the preview by HMR in 1 to 5 s.
 
-## Run it
+## Run it locally
 
-Requirements: Node 24+, pnpm, and a browser with WebAssembly JSPI (Chrome or
-Edge 137+, Firefox 153+, Safari 27+).
+You need Node 24 or later, pnpm, and a browser with WebAssembly JSPI: Chrome
+or Edge 137+, Firefox 153+, or Safari 27+.
 
 ```sh
 pnpm install
 pnpm assets          # downloads alpine.erofs from the unkernel release
-pnpm image           # builds public/images/slidev.erofs + manifest.json, about 8 min (needs libzstd-dev, liblz4-dev, uuid-dev, autotools)
+pnpm image           # builds public/images/slidev.erofs and manifest.json in about 8 min
 pnpm dev             # http://localhost:5173
 ```
 
-`vite.config.ts` serves the page cross-origin isolated (COOP/COEP), so the
-kernel can use several worker CPUs. `/?mock` runs the UI with a fake guest.
+`pnpm image` needs `libzstd-dev`, `liblz4-dev`, `uuid-dev`, and autotools.
 
-## Deploy (GitHub Pages)
+`vite.config.ts` sends the COOP and COEP headers, so the page is
+cross-origin isolated and the kernel can use several worker CPUs. Open
+`/?mock` to run the UI against a fake guest.
 
-`.github/workflows/pages.yml` builds the app with `UNSLIDEV_BASE=/<repo>/`
-on every push to `main` and deploys it to Pages. Pages cannot send COOP/COEP
-headers, so `public/coi-sw.js`, a service worker registered at the app's base
-by `src/coi.ts`, adds them to the document and its workers' scripts (the
-first visit reloads once to go through it).
+## Deploy to GitHub Pages
 
-The workflow does not build the Slidev image. After `pnpm image`, run
-`pnpm release-image` to upload it as a release, then commit the
-`image/release.txt` it writes.
+`.github/workflows/pages.yml` builds `main` with `UNSLIDEV_BASE=/<repo>/` and
+deploys it to Pages on every push. Pages can't send COOP and COEP headers.
+`src/coi.ts` registers a service worker, `public/coi-sw.js`, that adds them to
+the document and to its workers' scripts. The first visit reloads once to
+pick up that worker.
+
+The workflow doesn't build the Slidev image. After `pnpm image`, run
+`pnpm release-image` to upload the image as a GitHub release, then commit the
+`image/release.txt` that it writes.
+
+Each open pull request also gets a preview at `/<repo>/pr/<number>/`.
+`.github/workflows/preview.yml` builds the PR, and `pages.yml` deploys it
+next to `main`. A bot comment on the PR links the preview and shows whether
+the build is running, failed, or live. Previews share `main`'s images unless
+the PR changes `image/release.txt` or `package.json`. PRs from forks get no
+preview.
 
 ## Tests
 
-The tests drive headless Chrome via Playwright (`channel: "chrome"`):
+The tests drive headless Chrome through Playwright with `channel: "chrome"`.
 
 ```sh
-node test/ui.e2e.mjs          # editor UI against the mock guest (dev server on :5174)
-node test/guest.e2e.mjs       # the guest runtime alone, via guest-test.html
-node test/app.e2e.mjs         # the whole app against the real guest (dev server on :5173)
+node test/ui.e2e.mjs          # editor UI against the mock guest, dev server on :5174
+node test/guest.e2e.mjs       # the guest runtime alone, through guest-test.html
+node test/app.e2e.mjs         # the whole app against the real guest, dev server on :5173
 ```
 
 ## Limits
 
-- **The first start is slow (about 2 minutes).** Node, Vite, UnoCSS and
-  Shiki run on an emulated aarch64 CPU. Later visits restore the saved VM.
-- **The snapshot is large.** It takes about 900 MB of IndexedDB.
-- **Only the default theme is available.** The guest has no network, so
-  themes and addons must be baked into the image (`image/app/package.json`).
-- **Preview pages are cross-origin isolated.** Cross-origin assets (web
-  fonts, remote images) load only if they send CORS/CORP headers.
+- **The first start takes about 2 minutes.** Node, Vite, UnoCSS, and Shiki
+  run on an emulated aarch64 CPU. Later visits restore the saved VM.
+- **The snapshot takes about 900 MB of IndexedDB.**
+- **Only the default theme works.** The guest has no network, so themes and
+  addons have to be baked into the image through `image/app/package.json`.
+- **Preview pages are cross-origin isolated.** A cross-origin asset, such as
+  a web font or a remote image, loads only if its server sends CORS or CORP
+  headers.
 
 ## License
 
-MIT. `public/vm-sw.js`, `public/vm-ws.js` and `src/guest/{sw,preview,preview-ws,ws}.ts`
-are adapted from unkernel's MIT-licensed page and SDK. The unkernel package
-ships a GPL-2.0 Linux kernel and base system; the images contain Alpine,
-Node.js and npm packages under their own licenses.
+MIT. `public/vm-sw.js`, `public/vm-ws.js`, and
+`src/guest/{sw,preview,preview-ws,ws}.ts` come from unkernel's MIT-licensed
+page and SDK. The unkernel package ships a GPL-2.0 Linux kernel and base
+system. The images contain Alpine, Node.js, and npm packages under their own
+licenses.
