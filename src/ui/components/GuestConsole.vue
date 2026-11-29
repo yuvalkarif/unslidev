@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from "vue";
+import { Input } from "@ui-sdk/vue/input";
+import { nextTick, onMounted, ref, watch } from "vue";
+import IconButton from "./IconButton.vue";
 import Icon from "./Icon.vue";
 
-const props = defineProps<{ lines: string[]; open: boolean; canExec: boolean }>();
-const emit = defineEmits<{ toggle: []; clear: []; exec: [cmd: string] }>();
+const props = defineProps<{ lines: string[]; canExec: boolean }>();
+const emit = defineEmits<{ close: []; clear: []; exec: [cmd: string] }>();
 
 const body = ref<HTMLElement>();
 const cmd = ref("");
+const history: string[] = [];
+let historyAt = -1;
 let stick = true;
 
 function onScroll() {
@@ -19,100 +23,90 @@ async function toBottom(force = false) {
 	if (el && (stick || force)) el.scrollTop = el.scrollHeight;
 }
 watch(() => props.lines.length, () => toBottom());
-watch(
-	() => props.open,
-	(o) => o && toBottom(true),
-);
+onMounted(() => toBottom(true));
 
 function submit() {
 	const c = cmd.value.trim();
-	if (!c) return;
+	if (!c || !props.canExec) return;
 	emit("exec", c);
+	if (history.at(-1) !== c) history.push(c);
+	historyAt = -1;
 	cmd.value = "";
 	stick = true;
+}
+function onKey(e: KeyboardEvent) {
+	if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+	if (!history.length) return;
+	e.preventDefault();
+	if (e.key === "ArrowUp") historyAt = historyAt < 0 ? history.length - 1 : Math.max(0, historyAt - 1);
+	else historyAt = historyAt < 0 ? -1 : historyAt + 1 >= history.length ? -1 : historyAt + 1;
+	cmd.value = historyAt < 0 ? "" : history[historyAt]!;
 }
 </script>
 
 <template>
-	<section class="console" :class="{ open }" data-testid="console">
-		<header class="bar" @click="emit('toggle')">
-			<Icon name="terminal" :size="14" />
+	<section class="console" aria-label="Guest console" data-testid="console">
+		<header class="bar">
+			<Icon name="terminal" :size="13" />
 			<span class="name">Guest console</span>
 			<span class="count">{{ lines.length }} lines</span>
 			<span class="spacer" />
-			<button v-if="open" class="btn ghost small" title="Clear" @click.stop="emit('clear')"><Icon name="trash" :size="13" /></button>
-			<button class="btn ghost small" :title="open ? 'Collapse' : 'Expand'" :aria-expanded="open" @click.stop="emit('toggle')">
-				<Icon :name="open ? 'chevronDown' : 'chevronUp'" :size="14" />
-			</button>
+			<IconButton icon="trash" label="Clear console" small side="top" @click="emit('clear')" />
+			<IconButton icon="x" label="Close console" shortcut="mod+j" small side="top" @click="emit('close')" />
 		</header>
-		<div v-show="open" class="content">
-			<div ref="body" class="lines" @scroll="onScroll">
-				<div v-if="!lines.length" class="empty">No output yet.</div>
-				<div v-for="(l, i) in lines" :key="i" class="line" :class="{ note: l.startsWith('⁣') }">{{ l.replace("⁣", "") || " " }}</div>
-			</div>
-			<form class="prompt" @submit.prevent="submit">
-				<span class="ps1">$</span>
-				<input
-					v-model="cmd"
-					:disabled="!canExec"
-					:placeholder="canExec ? 'Run a command in the guest (e.g. ls /work, ps)' : 'Available once the VM is running'"
-					spellcheck="false"
-					autocomplete="off"
-					aria-label="Guest shell command"
-				/>
-			</form>
+		<div ref="body" class="lines" @scroll="onScroll">
+			<div v-if="!lines.length" class="empty">No output yet.</div>
+			<div v-for="(l, i) in lines" :key="i" class="line" :class="{ note: l.startsWith('⁣') }">{{ l.replace("⁣", "") || " " }}</div>
 		</div>
+		<form class="prompt" @submit.prevent="submit">
+			<span class="ps1" aria-hidden="true">$</span>
+			<Input
+				v-model:value="cmd"
+				class="prompt-input"
+				:disabled="!canExec"
+				:placeholder="canExec ? 'Run a command in the guest (ls /work, ps, cat slides.md) · ↑ for history' : 'Available once the VM is running'"
+				spellcheck="false"
+				autocomplete="off"
+				aria-label="Guest shell command"
+				@keydown="onKey"
+			/>
+		</form>
 	</section>
 </template>
 
 <style scoped>
 .console {
-	flex: none;
+	height: 100%;
 	display: flex;
 	flex-direction: column;
-	background: var(--bg-1);
-	border-top: 1px solid var(--border);
+	background: var(--bg-0);
 	min-height: 0;
-}
-.console.open {
-	height: var(--console-h);
 }
 .bar {
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	height: 30px;
+	height: 32px;
 	padding: 0 6px 0 12px;
 	flex: none;
-	cursor: pointer;
-	user-select: none;
 	color: var(--fg-muted);
 	font-size: 12px;
-}
-.bar:hover {
-	color: var(--fg);
+	background: var(--bg-1);
+	border-bottom: 1px solid var(--border);
 }
 .name {
 	font-weight: 600;
 	color: var(--fg);
 }
 .count {
-	font-family: var(--font-mono);
-	font-size: 11px;
+	font: 11px var(--font-mono);
 }
 .spacer {
 	flex: 1;
 }
-.content {
-	flex: 1;
-	min-height: 0;
-	display: flex;
-	flex-direction: column;
-	border-top: 1px solid var(--border);
-	background: var(--bg-0);
-}
 .lines {
 	flex: 1;
+	min-height: 0;
 	overflow: auto;
 	padding: 6px 12px;
 	font: 12px/1.55 var(--font-mono);
@@ -133,7 +127,7 @@ function submit() {
 	align-items: center;
 	gap: 8px;
 	padding: 0 12px;
-	height: 30px;
+	height: 32px;
 	border-top: 1px solid var(--border);
 	flex: none;
 }
@@ -141,17 +135,23 @@ function submit() {
 	font-family: var(--font-mono);
 	color: var(--accent);
 }
-.prompt input {
+.prompt-input {
 	flex: 1;
 	min-width: 0;
+	height: 100%;
+	padding: 0;
 	background: transparent;
 	border: 0;
+	border-radius: 0;
+	box-shadow: none;
 	outline: 0;
 	color: var(--fg);
 	font: 12px var(--font-mono);
 }
-.prompt input::placeholder {
+.prompt-input::placeholder {
 	color: var(--fg-muted);
-	opacity: 0.7;
+}
+.prompt-input:focus-visible {
+	outline: none;
 }
 </style>

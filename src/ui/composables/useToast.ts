@@ -1,13 +1,10 @@
-import { onBeforeUnmount, ref } from "vue";
+import { toast } from "@ui-sdk/vue/toast";
 
 export function useToast() {
-	const toast = ref("");
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	function show(message: string, ms = 2200) {
-		toast.value = message;
-		if (timer) clearTimeout(timer);
-		timer = setTimeout(() => (toast.value = ""), ms);
-	}
-	onBeforeUnmount(() => timer && clearTimeout(timer));
-	return { toast, show };
+	return {
+		show(message: string, opts: { description?: string; type?: "success" | "info" | "error"; ms?: number } = {}) {
+			const fn = opts.type ? toast[opts.type] : toast;
+			fn(message, { description: opts.description, duration: opts.ms });
+		},
+	};
 }

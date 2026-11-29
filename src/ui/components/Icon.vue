@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// Stroke icons (Lucide-style, 24px grid), inlined so there's no icon dependency.
 const PATHS = {
 	play: "M7 4.5v15a.5.5 0 0 0 .76.43l12.5-7.5a.5.5 0 0 0 0-.86L7.76 4.07A.5.5 0 0 0 7 4.5z",
 	presenter: "M3 4h18v12H3zM12 16v4M8 20h8M7 8h6M7 11h4",
@@ -22,6 +21,18 @@ const PATHS = {
 	server: "M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01",
 	sparkle: "M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6",
 	shield: "M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z",
+	search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4.2-4.2",
+	sidebar: "M4 5h16v14H4zM9.5 5v14",
+	panelBottom: "M4 5h16v14H4zM4 14.5h16",
+	keyboard: "M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10",
+	more: "M5 12h.01M12 12h.01M19 12h.01",
+	save: "M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6",
+	copy: "M9 9h11v11H9zM5 15H4V4h11v1",
+	info: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v5M12 8v.01",
+	circleCheck: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8.5 12.5l2.5 2.5 4.5-5",
+	command: "M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z",
+	slides: "M4 5h16v11H4zM8 20h8M12 16v4",
+	branch: "M6 4v12M18 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM6 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM18 8c0 5-6 4-12 8",
 } as const;
 
 export type IconName = keyof typeof PATHS;

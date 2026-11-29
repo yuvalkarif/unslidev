@@ -56,7 +56,7 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 		await page.locator(".topbar").waitFor();
 		await page.locator(".cm-editor .cm-content").waitFor();
 		await page.getByTestId("boot-panel").waitFor();
-		await page.getByTestId("console").waitFor();
+		await page.getByTestId("console-toggle").waitFor();
 		const items = await page.locator('[data-testid="outline"] .item').count();
 		assert(items === 6, `expected 6 outline items for the sample deck, got ${items}`);
 		const first = await page.locator('[data-testid="outline"] .item .title').first().innerText();
@@ -74,7 +74,7 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 		await page.getByTestId("preview-frame").waitFor();
 		const text = await previewText(page);
 		assert(text.includes("Hello, unslidev"), `preview text: ${text.slice(0, 80)}`);
-		assert(!(await page.locator(".topbar .btn.primary").isDisabled()), "Present should be enabled when ready");
+		assert((await page.getByTestId("present").getAttribute("aria-disabled")) === null, "Present should be enabled when ready");
 	});
 
 	await check("editing updates the outline and calls writeSlides (debounced)", async () => {
@@ -140,10 +140,85 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 			});
 	});
 
+
+	await check("command palette finds a slide and jumps to it", async () => {
+		await page.keyboard.press("Control+k");
+		const palette = page.getByTestId("palette");
+		await palette.waitFor();
+		await page.keyboard.type("code with line");
+		await page.keyboard.press("Enter");
+		await palette.waitFor({ state: "detached" });
+		await page.waitForFunction(() => document.querySelector('[data-testid="slide-counter"]')?.textContent?.startsWith("4 /"), null, { timeout: 3000 });
+	});
+
+	await check("command palette runs actions and closes", async () => {
+		await page.getByTestId("palette-trigger").click();
+		await page.keyboard.type("first slide");
+		await page.keyboard.press("Enter");
+		await page.waitForFunction(() => document.querySelector('[data-testid="slide-counter"]')?.textContent?.startsWith("1 /"), null, { timeout: 3000 });
+	});
+
+	await check("Alt+PageDown / Alt+PageUp step through slides from the editor", async () => {
+		await page.locator(".cm-content").click();
+		await page.waitForTimeout(400); // the preview follows the cursor first
+		const at = () => page.evaluate(() => Number.parseInt(document.querySelector('[data-testid="slide-counter"]').textContent));
+		const n = await at();
+		await page.keyboard.press("Alt+PageDown");
+		await page.waitForFunction((n) => Number.parseInt(document.querySelector('[data-testid="slide-counter"]').textContent) === n + 1, n, { timeout: 3000 });
+		await page.keyboard.press("Alt+PageUp");
+		await page.waitForFunction((n) => Number.parseInt(document.querySelector('[data-testid="slide-counter"]').textContent) === n, n, { timeout: 3000 });
+		assert((await at()) === n, "back where it started");
+	});
+
+	await check("Ctrl+B hides and shows the outline, Ctrl+J the console", async () => {
+		const outline = page.locator("#outline");
+		await page.keyboard.press("Control+b");
+		await page.waitForFunction(() => document.querySelector("#outline")?.hasAttribute("data-collapsed"));
+		await page.keyboard.press("Control+b");
+		await page.waitForFunction(() => !document.querySelector("#outline")?.hasAttribute("data-collapsed"));
+		assert((await outline.boundingBox()).width > 150, "outline restored");
+		await page.keyboard.press("Control+j");
+		await page.waitForFunction(() => !document.querySelector("#console")?.hasAttribute("data-collapsed"));
+		assert((await page.locator("#console").boundingBox()).height >= 170, "console opens at a usable height");
+		await page.keyboard.press("Control+j");
+		await page.waitForFunction(() => document.querySelector("#console")?.hasAttribute("data-collapsed"));
+	});
+
+	await check("? opens the keyboard shortcuts", async () => {
+		await page.locator(".pane-head .counter").click();
+		await page.keyboard.press("Shift+?");
+		await page.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor();
+		await page.keyboard.press("Escape");
+		await page.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor({ state: "detached" });
+	});
+
+	await check("an agent can find every control by name and drive the editor", async () => {
+		const res = await page.evaluate(async () => {
+			const agent = window.__uiAgent;
+			const entries = agent.snapshot().filter((e) => !e.offPage && e.component !== "more");
+			const unnamed = entries.filter((e) => !e.label).map((e) => `${e.component} ${e.ref}`);
+			const labels = entries.map((e) => e.label);
+			const before = Number.parseInt(document.querySelector('[data-testid="slide-counter"]').textContent);
+			const r1 = await agent.act({ steps: [{ ref: "Next slide", action: "press" }] });
+			await new Promise((r) => setTimeout(r, 200));
+			const afterNext = Number.parseInt(document.querySelector('[data-testid="slide-counter"]').textContent) - before;
+			const r2 = await agent.act({ steps: [{ ref: "Guest console", action: "toggle" }] });
+			await new Promise((r) => setTimeout(r, 200));
+			const consoleOpen = !document.querySelector("#console")?.hasAttribute("data-collapsed");
+			await agent.act({ steps: [{ ref: "Guest console", action: "toggle" }] });
+			return { unnamed, labels, r1: r1.ok || r1.error?.message, r2: r2.ok || r2.error?.message, afterNext, consoleOpen };
+		});
+		assert(res.unnamed.length === 0, `unnamed: ${res.unnamed.join(", ")}`);
+		for (const l of ["Slides", "Next slide", "Previous slide", "Guest console", "More actions", "Present"]) assert(res.labels.some((x) => x?.includes(l)), `${l} missing from ${JSON.stringify(res.labels)}`);
+		assert(res.r1 === true && res.afterNext === 1, `press Next slide: ${res.r1} ${res.afterNext}`);
+		assert(res.r2 === true && res.consoleOpen, `toggle console: ${res.r2} ${res.consoleOpen}`);
+	});
+
 	await page.waitForTimeout(400);
 	await page.screenshot({ path: shot("desktop-ready") });
 
 	await check("Download produces slides.md with the editor content", async () => {
+		await page.getByTestId("more-menu").click();
 		const [download] = await Promise.all([page.waitForEvent("download"), page.getByTestId("download").click()]);
 		assert(download.suggestedFilename() === "slides.md", `filename: ${download.suggestedFilename()}`);
 		const body = await readFile(await download.path(), "utf8");
@@ -155,7 +230,10 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 		await page.reload();
 		await page.locator(".cm-content").waitFor();
 		assert((await page.locator('[data-testid="outline"] .item').count()) === 7, "7 slides after reload");
+		await page.getByTestId("more-menu").click();
 		await page.getByTestId("reset").click();
+		await page.getByRole("alertdialog", { name: "Reset to the sample deck?" }).waitFor();
+		await page.getByRole("button", { name: "Reset deck" }).click();
 		await page.waitForFunction(() => document.querySelectorAll('[data-testid="outline"] .item').length === 6);
 		await page.locator(".cm-content").click();
 		await page.keyboard.press("Control+z");
@@ -164,7 +242,7 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 
 	await check("guest console opens and shows logs", async () => {
 		await page.waitForFunction(() => document.querySelector('[data-testid="status-phase"]')?.textContent === "Ready", null, { timeout: 15000 });
-		await page.locator(".console .bar").click();
+		await page.getByTestId("console-toggle").click();
 		await page.locator(".console .lines .line").first().waitFor();
 		const txt = await page.locator(".console .lines").innerText();
 		assert(txt.includes("Linux version"), "kernel log visible");
@@ -177,9 +255,9 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 	await page.screenshot({ path: shot("desktop-console") });
 
 	await check("split handle resizes the editor", async () => {
-		const g = await page.locator(".gutter").boundingBox();
+		const g = await page.getByTestId("split-handle").boundingBox();
 		const w0 = (await page.locator(".editor-pane").boundingBox()).width;
-		await page.mouse.move(g.x + 2, g.y + 200);
+		await page.mouse.move(g.x + 0.5, g.y + 200);
 		await page.mouse.down();
 		await page.mouse.move(g.x + 160, g.y + 200, { steps: 5 });
 		await page.mouse.up();

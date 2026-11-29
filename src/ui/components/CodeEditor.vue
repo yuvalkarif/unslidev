@@ -11,6 +11,7 @@ const props = defineProps<{ initial: string }>();
 const emit = defineEmits<{
 	change: [doc: string];
 	cursorLine: [line: number];
+	cursor: [line: number, col: number];
 }>();
 
 const host = ref<HTMLDivElement>();
@@ -29,7 +30,12 @@ onMounted(() => {
 			EditorView.contentAttributes.of({ "aria-label": "slides.md", spellcheck: "false" }),
 			EditorView.updateListener.of((u) => {
 				if (u.docChanged) emit("change", u.state.doc.toString());
-				if (u.docChanged || u.selectionSet) emit("cursorLine", u.state.doc.lineAt(u.state.selection.main.head).number - 1);
+				if (u.docChanged || u.selectionSet) {
+					const head = u.state.selection.main.head;
+					const line = u.state.doc.lineAt(head);
+					emit("cursorLine", line.number - 1);
+					emit("cursor", line.number, head - line.from + 1);
+				}
 			}),
 		],
 	});

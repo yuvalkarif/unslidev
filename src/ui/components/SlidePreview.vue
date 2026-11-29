@@ -13,7 +13,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { SlidevGuest } from "../../guest/types.ts";
 
-const props = defineProps<{ guest: SlidevGuest | null; ready: boolean; dragging: boolean }>();
+const props = defineProps<{ guest: SlidevGuest | null; ready: boolean }>();
 const emit = defineEmits<{ slide: [no: number] }>();
 
 const PENDING_MS = 15_000;
@@ -140,7 +140,6 @@ defineExpose({ navigate: (no: number) => navigate(no), reload });
 		v-if="src"
 		ref="frame"
 		class="preview-frame"
-		:class="{ dragging }"
 		:src="src"
 		title="Slidev preview"
 		data-testid="preview-frame"
@@ -165,9 +164,6 @@ defineExpose({ navigate: (no: number) => navigate(no), reload });
 	border: 0;
 	background: #121212;
 	display: block;
-}
-.preview-frame.dragging {
-	pointer-events: none;
 }
 .loading {
 	position: absolute;

@@ -1,116 +1,120 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from "vue";
+import { Listbox, ListboxItem } from "@ui-sdk/vue/listbox";
+import { computed } from "vue";
 import type { SlideInfo } from "../slides.ts";
 
 const props = defineProps<{ slides: SlideInfo[]; current: number; editing: number }>();
 const emit = defineEmits<{ select: [slide: SlideInfo] }>();
 
-const strip = ref<HTMLElement>();
-watch(
-	() => props.current,
-	async (no) => {
-		await nextTick();
-		const el = strip.value?.querySelector<HTMLElement>(`[data-no="${no}"]`);
-		el?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
-	},
-);
+const selected = computed(() => props.slides.find((s) => s.no === props.current)?.index ?? null);
+
+function onValueChange(index: number | null) {
+	const s = props.slides.find((x) => x.index === index);
+	if (s) emit("select", s);
+}
 </script>
 
 <template>
-	<div ref="strip" class="outline" role="listbox" aria-label="Slides" data-testid="outline">
-		<button
-			v-for="s in slides"
-			:key="s.index"
-			class="item"
-			role="option"
-			:class="{ active: s.no !== null && s.no === current, editing: s.no !== null && s.no === editing, hidden: s.no === null }"
-			:aria-selected="s.no === current"
-			:data-no="s.no ?? undefined"
-			:title="s.no === null ? 'Hidden slide (hide: true)' : `Go to slide ${s.no}`"
-			@click="emit('select', s)"
+	<div class="outline-wrap">
+		<Listbox
+			class="outline"
+			aria-label="Slides"
+			data-testid="outline"
+			:value="selected"
+			@value-change="onValueChange"
 		>
-			<span class="no">{{ s.no ?? "–" }}</span>
-			<span class="body">
-				<span class="title">{{ s.title || "Untitled" }}</span>
-				<span class="meta">{{ s.layout ?? (s.index === 0 ? "cover" : "default") }}</span>
-			</span>
-		</button>
+			<ListboxItem
+				v-for="s in slides"
+				:key="s.index"
+				:value="s.index"
+				:label="s.title || 'Untitled'"
+				class="item"
+				:class="{ active: s.no !== null && s.no === current, editing: s.no !== null && s.no === editing, hidden: s.no === null }"
+				:data-no="s.no ?? undefined"
+			>
+				<span class="no">{{ s.no ?? "–" }}</span>
+				<span class="body">
+					<span class="title">{{ s.title || "Untitled" }}</span>
+					<span class="meta">
+						{{ s.layout ?? (s.index === 0 ? "cover" : "default") }}<template v-if="s.no === null"> · hidden</template>
+					</span>
+				</span>
+				<span v-if="s.no !== null && s.no === editing" class="caret" aria-hidden="true" title="Cursor is in this slide" />
+			</ListboxItem>
+		</Listbox>
 	</div>
 </template>
 
 <style scoped>
-.outline {
+.outline-wrap {
+	flex: 1;
+	min-height: 0;
 	display: flex;
-	gap: 8px;
-	padding: 10px 12px;
-	overflow-x: auto;
-	overflow-y: hidden;
-	scrollbar-width: thin;
-	border-top: 1px solid var(--border);
-	background: var(--bg-1);
-	flex: none;
+	flex-direction: column;
+}
+/* Listbox's root doesn't receive this component's scope attribute, so reach it through the wrapper. */
+.outline-wrap > :deep(.outline) {
+	width: 100%;
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	gap: 2px;
+	padding: 6px;
+	border: 0;
+	border-radius: 0;
 }
 .item {
-	all: unset;
-	box-sizing: border-box;
-	display: flex;
-	gap: 9px;
+	gap: 10px;
 	align-items: flex-start;
-	width: 168px;
-	flex: none;
-	padding: 8px 10px 8px 8px;
-	border-radius: 8px;
-	background: var(--bg-2);
-	border: 1px solid var(--border);
+	min-height: 0;
+	padding: 7px 8px;
+	border-radius: 7px;
 	cursor: pointer;
-	transition:
-		border-color 0.12s,
-		background 0.12s;
+	color: var(--fg);
+	transition: background 0.1s;
 }
-.item:hover {
-	border-color: var(--border-strong);
+.item:hover,
+.item[data-highlighted] {
 	background: var(--bg-3);
+}
+.item[data-selected] {
+	background: var(--bg-4);
+	color: var(--fg-strong);
+	box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 .item:focus-visible {
 	outline: 2px solid var(--accent);
-	outline-offset: 1px;
-}
-.item.editing {
-	border-color: var(--border-strong);
-}
-.item.active {
-	border-color: var(--accent);
-	background: color-mix(in srgb, var(--accent) 9%, var(--bg-2));
+	outline-offset: -2px;
 }
 .item.hidden {
-	opacity: 0.55;
+	opacity: 0.6;
 }
 .no {
-	font: 600 11px/18px var(--font-mono);
-	min-width: 18px;
+	flex: none;
+	min-width: 22px;
 	height: 18px;
 	padding: 0 4px;
-	box-sizing: border-box;
-	text-align: center;
 	border-radius: 4px;
+	font: 600 10.5px/18px var(--font-mono);
+	text-align: center;
 	color: var(--fg-muted);
 	background: var(--bg-0);
-	flex: none;
+	font-variant-numeric: tabular-nums;
 }
-.active .no {
-	color: var(--bg-0);
+.item[data-selected] .no {
+	color: var(--on-accent);
 	background: var(--accent);
 }
 .body {
 	display: flex;
 	flex-direction: column;
+	gap: 1px;
 	min-width: 0;
-	gap: 2px;
+	flex: 1;
 }
 .title {
 	font-size: 12.5px;
 	font-weight: 550;
-	color: var(--fg);
 	line-height: 18px;
 	white-space: nowrap;
 	overflow: hidden;
@@ -123,14 +127,12 @@ watch(
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-@media (max-width: 760px) {
-	.outline {
-		padding: 8px 10px;
-		gap: 6px;
-	}
-	.item {
-		width: 136px;
-		padding: 6px 8px 6px 6px;
-	}
+.caret {
+	flex: none;
+	width: 6px;
+	height: 6px;
+	margin-top: 6px;
+	border-radius: 50%;
+	background: var(--accent);
 }
 </style>

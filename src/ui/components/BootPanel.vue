@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Button } from "@ui-sdk/vue/button";
 import { computed, nextTick, ref, watch } from "vue";
 import type { GuestPhase, GuestStatus } from "../../guest/types.ts";
 import { BOOT_STEPS, formatDuration, formatElapsed, phaseRank } from "../phases.ts";
@@ -113,7 +114,7 @@ watch(
 				</div>
 
 				<div v-if="failed" class="foot">
-					<button class="btn primary" @click="$emit('retry')"><Icon name="reset" />Try again</button>
+					<Button class="btn" data-variant="solid" @click="$emit('retry')"><Icon name="reset" :size="14" />Try again</Button>
 					<span class="hint">The full log is in the guest console below.</span>
 				</div>
 			</template>
