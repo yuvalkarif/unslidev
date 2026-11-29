@@ -14,7 +14,14 @@ import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { SlidevGuest } from "../../guest/types.ts";
 
 const props = defineProps<{ guest: SlidevGuest | null; ready: boolean }>();
-const emit = defineEmits<{ slide: [no: number] }>();
+const emit = defineEmits<{ slide: [no: number]; clicks: [state: ClickState] }>();
+
+export interface ClickState {
+	clicks: number;
+	/** Clicks on the current slide, when the deck reports them. */
+	total: number | null;
+	dark: boolean | null;
+}
 
 const PENDING_MS = 15_000;
 const RETRY_MS = 400;
@@ -45,8 +52,12 @@ function setSrc(url: string) {
 
 interface SlidevNav {
 	go(no: number, clicks?: number): unknown;
+	next?(): unknown;
+	prev?(): unknown;
 	currentSlideNo?: number;
 	total?: number;
+	clicks?: number;
+	clicksTotal?: number;
 }
 function slidevNav(): SlidevNav | null {
 	try {
@@ -110,10 +121,57 @@ function onLoad() {
 	if (pending) navigate(pending.no, true);
 }
 
+function frameDark(): boolean | null {
+	try {
+		const el = frame.value?.contentDocument?.documentElement;
+		return el ? el.classList.contains("dark") : null;
+	} catch {
+		return null;
+	}
+}
+let lastClicks = 0;
+function reportClicks(fromMessage?: number) {
+	const nav = slidevNav();
+	const clicks = typeof nav?.clicks === "number" ? nav.clicks : (fromMessage ?? lastClicks);
+	lastClicks = clicks;
+	emit("clicks", { clicks, total: typeof nav?.clicksTotal === "number" ? nav.clicksTotal : null, dark: frameDark() });
+}
+
+function step(dir: "next" | "prev") {
+	const nav = slidevNav();
+	if (nav && typeof nav[dir] === "function") void nav[dir]!();
+	else frame.value?.contentWindow?.postMessage({ target: "slidev", type: "navigate", operation: dir }, "*");
+	setTimeout(() => reportClicks(), 80);
+}
+
+/** Layout names the deck's dev server knows (built-in, theme and local), read from Slidev's own module. */
+async function layouts(): Promise<string[]> {
+	const w = frame.value?.contentWindow as (Window & { Function: FunctionConstructor }) | null | undefined;
+	if (!w || !props.guest) return [];
+	try {
+		const url = new URL("@slidev/layouts", props.guest.previewUrl("/")).href;
+		// Import in the preview's realm, so the dev server resolves it like Slidev's own client does.
+		const load = new w.Function("u", "return import(u)") as (u: string) => Promise<{ default?: Record<string, unknown> }>;
+		const mod = await Promise.race([load(url), new Promise<never>((_, no) => setTimeout(() => no(new Error("timeout")), 5000))]);
+		return Object.keys(mod.default ?? mod).filter((k) => k !== "default");
+	} catch {
+		return [];
+	}
+}
+
+/** Switch the deck between dark and light, as Slidev's own toggle does. */
+function setDark(dark: boolean) {
+	const w = frame.value?.contentWindow;
+	if (!w) return;
+	w.postMessage({ target: "slidev", type: "color-schema", color: dark ? "dark" : "light" }, "*");
+	setTimeout(() => reportClicks(), 120);
+}
+
 function onMessage(e: MessageEvent) {
 	if (!frame.value || e.source !== frame.value.contentWindow) return;
-	const d = e.data as { target?: string; navState?: { no?: number; hasNext?: boolean } } | null;
+	const d = e.data as { target?: string; navState?: { no?: number; hasNext?: boolean; clicks?: number } } | null;
 	if (d?.target !== "slidev" || !d.navState) return;
+	reportClicks(d.navState.clicks);
 	if (!live.value && pending) pending.until = performance.now() + PENDING_MS; // requests made while loading still count
 	live.value = true;
 	const no = d.navState.no;
@@ -132,7 +190,7 @@ onBeforeUnmount(() => {
 	if (graceTimer) clearTimeout(graceTimer);
 });
 
-defineExpose({ navigate: (no: number) => navigate(no), reload });
+defineExpose({ navigate: (no: number) => navigate(no), reload, next: () => step("next"), prev: () => step("prev"), setDark, layouts });
 </script>
 
 <template>
@@ -143,7 +201,7 @@ defineExpose({ navigate: (no: number) => navigate(no), reload });
 		:src="src"
 		title="Slidev preview"
 		data-testid="preview-frame"
-		allow="fullscreen; clipboard-write"
+		allow="camera; microphone; display-capture; fullscreen; clipboard-write"
 		@load="onLoad"
 	/>
 	<div v-if="src && !live && !graceOver" class="loading" data-testid="preview-loading">

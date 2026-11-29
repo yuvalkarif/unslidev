@@ -20,7 +20,7 @@ defineProps<{
 	chars: number;
 	logCount: number;
 }>();
-const emit = defineEmits<{ palette: []; shortcuts: [] }>();
+const emit = defineEmits<{ palette: []; shortcuts: []; properties: [] }>();
 const consoleOpen = defineModel<boolean>("consoleOpen", { required: true });
 const { text: paletteKeys } = useShortcutHint("mod+k");
 </script>
@@ -33,13 +33,13 @@ const { text: paletteKeys } = useShortcutHint("mod+k");
 			<span class="count">{{ logCount }}</span>
 		</Toggle>
 		<span class="sr-only" role="status">VM {{ phase }}</span>
-		<span class="seg sync" :class="`sync-${sync}`" :title="syncError || undefined" data-testid="sync-state">
-			<span class="sync-dot" />{{ syncLabel }}
-		</span>
+		<span class="seg sync" :class="`sync-${sync}`" :title="syncError || undefined" data-testid="sync-state"> <span class="sync-dot" />{{ syncLabel }} </span>
 		<span class="spacer" />
 		<span class="seg hide-sm" data-testid="cursor-pos">Ln {{ line }}, Col {{ col }}</span>
 		<span class="seg">Slide {{ slideNo(current) }} of {{ slideNo(total) }}</span>
-		<span v-if="layout" class="seg hide-sm">{{ layout }}</span>
+		<Button v-if="layout" class="seg action hide-sm" title="Slide properties" data-testid="status-layout" @click="emit('properties')">
+			{{ layout }}
+		</Button>
 		<span class="seg hide-sm">{{ chars.toLocaleString() }} chars</span>
 		<span class="seg hide-sm">Markdown · Slidev</span>
 		<Button class="seg action hide-sm" @click="emit('palette')">
