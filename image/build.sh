@@ -3,7 +3,9 @@
 # an erofs disk (zstd, the compressor unkernel's kernel decompresses) holding
 #   /node   Node.js (unofficial-builds linux-arm64-musl)
 #   /lib    libgcc_s and libstdc++ from Alpine (node's shared deps)
-#   /app    package.json + node_modules with @slidev/cli for linux/arm64/musl
+#   /app    package.json + node_modules with @slidev/cli and a few official
+#           themes for linux/arm64/musl, patched (image/patch.mjs) and
+#           trimmed (step 5)
 # The guest mounts it read-only at /opt/slidev (src/guest/index.ts), with
 # /app as the lower layer of its writable /work. A warm-up run bakes Vite's
 # optimized deps and Node's compile cache into /app (step 6).
@@ -66,6 +68,33 @@ for a in "$apkdir"/*.apk; do tar xzf "$a" -C "$stage" usr/lib 2>/dev/null || tru
 mv "$stage"/usr/lib/* "$stage/lib/" && rm -rf "$stage/usr"
 cp -a "$app" "$stage/app"
 rm -rf "$stage/app/node_modules/.package-lock.json"
+
+# 5a. Patch Slidev's defaults and startup (image/patch.mjs says what and why).
+#     On the staged copy: npm install would not undo a patch in $app.
+node "$here/patch.mjs" "$stage/app"
+
+# 5b. Trim what nothing in the guest reads. Kept on purpose: monaco-editor's
+#     esm/ (the build Slidev imports), mermaid's esm and core builds,
+#     pdf-lib's es/ and cjs/ (the /export page), TypeScript's lib.*.d.ts
+#     (twoslash, when a deck turns it on), and .d.ts files of the packages a
+#     deck's code blocks import types from in Monaco (monacoTypesSource:
+#     "local" reads them from node_modules): vue, @vue/*, @vueuse/*,
+#     @slidev/*, csstype (Vue's types use it). Markdown under @slidev/ stays:
+#     the CLI copies template.md, and themes ship example.md.
+nm="$stage/app/node_modules"
+before="$(du -sm "$nm" | cut -f1)"
+find "$nm" -type f -name '*.map' -delete
+find "$nm" -type f -iname '*.md' ! -path "$nm/@slidev/*" -delete
+find "$nm" -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' \) \
+	! -path "$nm/typescript/lib/*" ! -path "$nm/vue/*" ! -path "$nm/@vue/*" ! -path "$nm/@vueuse/*" \
+	! -path "$nm/@slidev/*" ! -path "$nm/csstype/*" -delete
+rm -rf "$nm/monaco-editor/dev" "$nm/monaco-editor/min" \
+	"$nm/mermaid/dist/mermaid.js" "$nm/mermaid/dist/mermaid.min.js" "$nm/mermaid/dist/mermaid.esm.min.mjs" "$nm/mermaid/dist/chunks/mermaid.esm.min" \
+	"$nm/pdf-lib/dist" "$nm/pdf-lib/src" "$nm/pdf-lib/ts3.4" \
+	"$nm/typescript/lib/_tsc.js" "$nm/typescript/lib/_tsserver.js" "$nm/typescript/lib/_typingsInstaller.js" \
+	"$nm/typescript/lib/tsserver.js" "$nm/typescript/lib/typingsInstaller.js" "$nm/typescript/lib/watchGuard.js"
+find "$nm/typescript/lib" -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +   # its message translations
+echo "== trimmed node_modules: $before MB -> $(du -sm "$nm" | cut -f1) MB" >&2
 pack() { rm -f "$2"; "$mkfs" --quiet -zzstd,level=15 -C131072 -Efragments --all-root -T0 -L slidev "$2" "$1"; }
 
 # 6. Warm-up (SKIP_WARM=1 leaves it out): boot the image in unkernel under Node,

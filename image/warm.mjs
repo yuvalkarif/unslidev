@@ -2,7 +2,9 @@
 // under Node exactly as the browser guest does (src/guest/index.ts: the same
 // mounts, /work overlay, flags and environment), lets Slidev serve a deck,
 // crawls the page's whole module graph (as a browser would load it, dynamic
-// imports included), and takes out of the overlay's upper layer what that
+// imports included), then switches the deck to each other baked-in theme
+// (Slidev restarts its server on a theme change) and crawls again, and takes
+// out of the overlay's upper layer what that
 // run wrote that the next one can reuse:
 //   /work/node_modules/.vite   Vite's optimized dependencies (esbuild bundles
 //                              and _metadata.json; its hash covers root,
@@ -20,6 +22,11 @@ import { createKernel } from "unkernel";
 
 const [image, distro, deckPath, outTar] = process.argv.slice(2);
 if (!outTar) throw new Error("usage: warm.mjs <slidev.erofs> <alpine.erofs> <deck.md> <out.tar>");
+const deck = readFileSync(deckPath, "utf8");
+if (!/^theme: default$/m.test(deck)) throw new Error(`${deckPath} must say "theme: default" in its headmatter`);
+// The themes image/app/package.json installs (manifest.mjs lists the same ones).
+const themes = Object.keys(JSON.parse(readFileSync(new URL("app/package.json", import.meta.url), "utf8")).dependencies)
+	.filter((d) => d.startsWith("@slidev/theme-")).map((d) => d.slice("@slidev/theme-".length)).filter((t) => t !== "default");
 const PORT = 3030;
 const BASE = `/vm/warmup/${PORT}/`;
 const t0 = Date.now();
@@ -81,6 +88,8 @@ try {
 				if (u === undefined) return;
 				const r = await get(u);
 				if (r.status >= 400) { failed++; continue; }
+				// Pre-bundled deps (shiki's hundreds of language chunks among them) import only each other.
+				if (u.includes("/node_modules/.vite/deps/")) continue;
 				if (!/javascript/.test(r.type)) continue;
 				for (const m of r.text.matchAll(IMPORT)) {
 					const spec = m[1];
@@ -102,6 +111,23 @@ try {
 	await new Promise((r) => setTimeout(r, 5000)); // a re-optimization the crawl set off
 	c = await crawl();
 	say(`crawled again: ${c.modules} modules (${c.failed} failed)`);
+
+	// Each other theme: Slidev restarts in the same process (theme change), loads the theme's
+	// setup and UnoCSS config (jiti's cache, Node's compile cache), and its page may import
+	// deps the default theme's does not (Vite's cache). The deps hash does not cover the theme.
+	for (const theme of themes) {
+		const restarts = (await sh(`grep -c 'theme .*@slidev/theme-' /tmp/slidev.log || true`)).stdout.trim();
+		await sh("cat > /work/.slides.md.tmp && mv -f /work/.slides.md.tmp /work/slides.md", { input: deck.replace(/^theme: default$/m, `theme: ${theme}`) });
+		for (let i = 0; ; i++) {
+			const log = (await sh("cat /tmp/slidev.log")).stdout;
+			if ((log.match(/theme .*@slidev\/theme-/g) ?? []).length > Number(restarts)) break; // the banner: the new server listens
+			if (/^exit \d+$/m.test(log)) throw new Error(`Slidev exited on the switch to ${theme}:\n${log.slice(-2000)}`);
+			if (i > 600) throw new Error(`Slidev did not restart with ${theme}`);
+			await new Promise((r) => setTimeout(r, 500));
+		}
+		c = await crawl();
+		say(`theme ${theme}: crawled ${c.modules} modules (${c.failed} failed)`);
+	}
 	const log = (await sh("cat /tmp/slidev.log")).stdout;
 	console.error(log.split("\n").filter((l) => /optimiz|error|warn/i.test(l)).slice(-15).join("\n"));
 

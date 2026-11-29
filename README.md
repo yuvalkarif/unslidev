@@ -35,9 +35,13 @@ The preview pane shows that dev server. Vite's hot reload, Slidev's layouts,
   has no network.
 - **Slidev image.** `image/build.sh` builds `public/images/slidev.erofs`, a
   zstd-compressed erofs image. It holds Node.js for `linux-arm64-musl`,
-  Alpine's `libstdc++` and `libgcc`, and `node_modules` for `@slidev/cli`.
-  The host installs those modules with
-  `npm --os=linux --cpu=arm64 --libc=musl`. The guest mounts the image at
+  Alpine's `libstdc++` and `libgcc`, and `node_modules` for `@slidev/cli`
+  and a few official themes. The host installs those modules with
+  `npm --os=linux --cpu=arm64 --libc=musl`. `image/patch.mjs` then trims
+  Slidev's startup (twoslash off by default, the MCP server and Babel
+  loaded on first use, no Vue devtools) and has Vite pre-bundle the page's
+  dependencies. The build also deletes files nothing reads, such as source
+  maps, docs, and unused builds. The guest mounts the image at
   `/opt/slidev`, with an overlay at `/work` that holds `slides.md`.
 - **Preview relay.** Slidev runs with `--base /vm/<vmId>/3030/`. A service
   worker, `public/vm-sw.js`, answers that path by asking the page, and the
@@ -50,9 +54,10 @@ The preview pane shows that dev server. Vite's hot reload, Slidev's layouts,
   slide rules. Clicking a slide or moving the cursor moves the deck through
   `__slidev__.nav`.
 - **Warm image.** At build time, `image/warm.mjs` boots the image in unkernel
-  under Node, runs Slidev on the sample deck, and bakes Vite's optimized
-  dependencies and Node's compile cache into `/app`. `image/manifest.mjs`
-  records each image's size and hash, and the guest checks them at boot.
+  under Node and runs Slidev on the sample deck, once per baked-in theme.
+  Then it bakes Vite's optimized dependencies and Node's compile cache into
+  `/app`. `image/manifest.mjs` records each image's size and hash, which the
+  guest checks at boot, and the image's themes (`themes` in `manifest.json`).
 - **Warm starts.** Once the preview loads, the page saves a snapshot of the VM
   to IndexedDB. On the next visit it checks the snapshot's size and SHA-256,
   then restores it instead of booting and starting Slidev again.
@@ -118,8 +123,9 @@ node test/app.e2e.mjs         # the whole app against the real guest, dev server
 - **The first start takes about 2 minutes.** Node, Vite, UnoCSS, and Shiki
   run on an emulated aarch64 CPU. Later visits restore the saved VM.
 - **The snapshot takes about 900 MB of IndexedDB.**
-- **Only the default theme works.** The guest has no network, so themes and
-  addons have to be baked into the image through `image/app/package.json`.
+- **Only the baked-in themes work:** default, apple-basic, bricks, seriph,
+  and shibainu. The guest has no network, so themes and addons have to be
+  baked into the image through `image/app/package.json`.
 - **Preview pages are cross-origin isolated.** A cross-origin asset, such as
   a web font or a remote image, loads only if its server sends CORS or CORP
   headers.
