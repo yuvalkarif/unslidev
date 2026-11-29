@@ -2,8 +2,9 @@
 
 /*
  * A dark room before a talk: the chrome stays quiet, the slide in the preview
- * is the one lit thing. The accent marks the selection and the cursor; the
- * primary action is the off-white of the projector lamp.
+ * is the one lit thing. There is no hue in the chrome: the selection, the
+ * cursor and focus use the primary text colour, and the primary action is the
+ * off-white of the projector lamp. Only status (ok, warn, err) has colour.
  *
  * Graphite dark is the default; :root[data-theme="light"] below redefines the
  * palette tokens (src/ui/themes.ts sets it). Everything derived follows them.
@@ -23,8 +24,8 @@
 	--fg: #a1a1a6;
 	--fg-muted: #85858b;
 
-	--accent: #3fc1d6;
-	--on-accent: #03161b;
+	--accent: var(--fg-strong);
+	--on-accent: var(--bg-1);
 	--lamp: #ededed;
 	--on-lamp: #141415;
 	--ok: #4cc38a;
@@ -67,7 +68,7 @@
 	--lamp-hover: color-mix(in srgb, var(--lamp) 88%, var(--bg-0));
 	--highlight: color-mix(in srgb, var(--fg-strong) 6%, transparent);
 	--ed-active-line: color-mix(in srgb, var(--fg-strong) 3.5%, transparent);
-	--ed-selection: color-mix(in srgb, var(--accent) 22%, transparent);
+	--ed-selection: color-mix(in srgb, var(--accent) 16%, transparent);
 	--ed-fm-bg: color-mix(in srgb, var(--fg-strong) 2.5%, transparent);
 	--ed-sep: var(--border);
 	--ed-bracket: color-mix(in srgb, var(--fg-muted) 30%, transparent);
@@ -123,8 +124,6 @@
 	--fg: #525252;
 	--fg-muted: #6b6b70;
 
-	--accent: #0e7c8c;
-	--on-accent: #ffffff;
 	--lamp: #171717;
 	--on-lamp: #fafafa;
 	--ok: #16a34a;
