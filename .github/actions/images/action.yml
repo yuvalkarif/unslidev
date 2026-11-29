@@ -1,0 +1,17 @@
+# The guest's disk images in public/images: Alpine from the unkernel release,
+# Slidev from this repo's release that image/release.txt names.
+name: Images
+description: Download the Alpine and Slidev images
+inputs:
+  token:
+    description: GitHub token for the release download
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: pnpm assets
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: gh release download "$(cat image/release.txt)" --dir public/images --pattern slidev.erofs --pattern manifest.json --clobber
