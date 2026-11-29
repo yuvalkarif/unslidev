@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
@@ -21,13 +21,15 @@ let view: EditorView | null = null;
 // One EditorState per open file (its text, selection and undo history); the view shows the active one.
 const states = new Map<string, EditorState>();
 let active = props.path;
+/** The active file was closed: switching away drops its state instead of keeping it. */
+let activeClosed = false;
+// Everything that depends on the path, so a rename swaps it and keeps the selection and undo history.
+const pathSlot = new Compartment();
 
-function extensionsFor(path: string): Extension[] {
+function pathExtensions(path: string): Extension[] {
 	const md = isMarkdown(path);
 	return [
-		basicSetup,
 		md ? [slidevMarkdown(), slideStructure(), EditorView.lineWrapping] : languageFor(path),
-		editorTheme(scheme.value === "dark"),
 		EditorView.contentAttributes.of({ "aria-label": path, spellcheck: "false" }),
 		EditorView.updateListener.of((u) => {
 			if (u.docChanged) emit("change", u.state.doc.toString(), path);
@@ -41,7 +43,8 @@ function extensionsFor(path: string): Extension[] {
 	];
 }
 
-const makeState = (path: string, text: string) => EditorState.create({ doc: text, extensions: extensionsFor(path) });
+const makeState = (path: string, text: string) =>
+	EditorState.create({ doc: text, extensions: [basicSetup, pathSlot.of(pathExtensions(path)), editorTheme(scheme.value === "dark")] });
 
 onMounted(() => {
 	const state = makeState(active, props.initial);
@@ -52,8 +55,9 @@ onMounted(() => {
 /** Show `path`, creating its state from `text` when it isn't open yet. */
 function openFile(path: string, text: string) {
 	if (!view) return;
-	if (path === active && states.has(path)) return;
-	states.set(active, view.state);
+	if (path === active && states.has(path) && !activeClosed) return;
+	if (!activeClosed) states.set(active, view.state);
+	activeClosed = false;
 	let next = states.get(path);
 	if (!next) {
 		next = makeState(path, text);
@@ -70,7 +74,7 @@ function openFile(path: string, text: string) {
 
 /** Replace a file's text from outside (the guest changed it), as one undoable change. */
 function setText(path: string, text: string) {
-	if (!view) return;
+	if (!view || (path === active && activeClosed)) return;
 	const state = path === active ? view.state : states.get(path);
 	if (!state || state.doc.toString() === text) return;
 	const spec = { changes: { from: 0, to: state.doc.length, insert: text }, userEvent: "input.external" };
@@ -79,20 +83,24 @@ function setText(path: string, text: string) {
 }
 
 function closeFile(path: string) {
-	if (path !== active) states.delete(path);
+	states.delete(path);
+	if (path === active) activeClosed = true;
 }
 
 function renameFile(from: string, to: string) {
 	if (!view) return;
-	const state = from === active ? view.state : states.get(from);
+	const reconfigure = { effects: pathSlot.reconfigure(pathExtensions(to)) };
+	if (from === active && !activeClosed) {
+		states.delete(from);
+		active = to;
+		view.dispatch(reconfigure);
+		states.set(to, view.state);
+		return;
+	}
+	const state = states.get(from);
 	if (!state) return;
 	states.delete(from);
-	const moved = makeState(to, state.doc.toString());
-	states.set(to, moved);
-	if (from === active) {
-		active = to;
-		view.setState(moved);
-	}
+	states.set(to, state.update(reconfigure).state);
 }
 
 watch(scheme, (s) => view && setEditorScheme(view, s === "dark"));
@@ -129,7 +137,7 @@ defineExpose({
 	renameFile,
 	/** The text of an open file, or null. */
 	textOf(path: string): string | null {
-		const state = path === active ? view?.state : states.get(path);
+		const state = path === active ? (activeClosed ? null : view?.state) : states.get(path);
 		return state ? state.doc.toString() : null;
 	},
 	get view() {

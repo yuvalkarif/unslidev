@@ -23,7 +23,7 @@ function onAux(e: MouseEvent, path: string) {
 			<slot name="before" />
 			<TabsList class="list" aria-label="Open files" data-testid="file-tabs">
 				<span v-for="t in tabs" :key="t" class="tab-wrap" :data-active="t === active || undefined">
-					<TabsTab :value="t" class="tab" :title="t" :data-path="t" @click="emit('select', t)" @auxclick="(e: MouseEvent) => onAux(e, t)">
+					<TabsTab :value="t" class="tab" :title="t" :data-path="t" @auxclick="(e: MouseEvent) => onAux(e, t)">
 						<Icon name="file" />
 						<span class="label">{{ baseName(t) }}</span>
 					</TabsTab>

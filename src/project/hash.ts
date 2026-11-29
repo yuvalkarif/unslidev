@@ -6,5 +6,6 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
 }
 
 export const utf8 = new TextEncoder();
-export const fromUtf8 = (b: Uint8Array) => new TextDecoder().decode(b);
+// A UTF-8 BOM stays in the text, so the editor writes it back.
+export const fromUtf8 = (b: Uint8Array) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(b);
 export const toBytes = (data: Uint8Array | string) => (typeof data === "string" ? utf8.encode(data) : data);

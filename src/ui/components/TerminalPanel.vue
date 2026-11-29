@@ -14,6 +14,8 @@ let term: Terminal | null = null;
 let fit: FitAddon | null = null;
 let session: GuestTerminal | null = null;
 let observer: ResizeObserver | null = null;
+/** Bumped on unmount and on a new guest: a shell that opens after either is closed, not shown. */
+let token = 0;
 
 function css(name: string) {
 	return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || undefined;
@@ -58,8 +60,13 @@ async function open() {
 		/* not laid out */
 	}
 	state.value = "opening";
+	const mine = ++token;
 	try {
 		const s = await g.openTerminal({ cols: term.cols, rows: term.rows });
+		if (mine !== token) {
+			void s.close().catch(() => {});
+			return;
+		}
 		session = s;
 		state.value = "open";
 		const reader = s.output.getReader();
@@ -81,6 +88,7 @@ async function open() {
 		})();
 		term.focus();
 	} catch (e) {
+		if (mine !== token) return;
 		state.value = "error";
 		error.value = e instanceof Error ? e.message : String(e);
 	}
@@ -97,6 +105,7 @@ watch(
 watch(
 	() => props.guest,
 	() => {
+		token++;
 		const s = session;
 		session = null;
 		void s?.close().catch(() => {});
@@ -105,6 +114,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+	token++;
 	observer?.disconnect();
 	void session?.close().catch(() => {});
 	term?.dispose();

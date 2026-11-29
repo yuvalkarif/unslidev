@@ -1,11 +1,15 @@
 // Project files against the real guest: add components/Foo.vue from the file
 // tree, use <Foo/> in slides.md and see the preview render it; change a file
 // inside the guest and see it reach the page; reload and see the project
-// synced back into the VM (a restored snapshot, or a fresh boot).
+// synced back into the VM (a restored snapshot, or a fresh boot). Then the
+// edge cases: imports that swap a file for a folder and back, a guest file
+// replaced by one with an older mtime, names with a newline or a leading
+// dash, and a symlinked folder that a save must not follow out of /work.
 //
 //   pnpm dev            # in another shell (port 5173)
 //   node test/files.e2e.mjs [--keep-cache]
 import { mkdirSync } from "node:fs";
+import { zipSync } from "fflate";
 import { chromium } from "playwright";
 
 const BASE = process.env.BASE ?? "http://localhost:5173/";
@@ -87,6 +91,83 @@ try {
 	log(`after reload (${restored ? "restored snapshot" : "fresh boot"}), the preview still renders <Foo/>`);
 	await tree("layouts").waitFor();
 	await shot(page, "3-reloaded");
+
+	// ---- edge cases, through the console (exec in /work) and the UI
+	if (!(await page.locator(".console input").isVisible())) await page.getByTestId("console-toggle").click();
+	await page.getByTestId("tab-console").click();
+	let n = 0;
+	/** Run a command in the guest and return its output (the text between the command and an end marker). */
+	const guestSh = async (cmd) => {
+		const end = `END-${Date.now()}-${n++}`;
+		await page.locator(".console input").fill(`${cmd}; echo; echo E"${end.slice(1)}"`);
+		await page.locator(".console input").press("Enter");
+		await page.waitForFunction((e) => document.querySelector(".console .lines")?.innerText.split("\n").some((l) => l.trim() === e), end, { timeout: 60_000 });
+		const text = await page.locator(".console .lines").innerText();
+		const lines = text.split("\n");
+		const stop = lines.findLastIndex((l) => l.trim() === end);
+		const start = lines.findLastIndex((l, i) => i < stop && l.includes(end.slice(1)));
+		return lines.slice(start + 1, stop).join("\n");
+	};
+	const until = async (what, fn, ms = 30_000) => {
+		const t = Date.now() + ms;
+		for (;;) {
+			const v = await fn();
+			if (v) return v;
+			if (Date.now() > t) throw new Error(`timed out: ${what}`);
+			await page.waitForTimeout(500);
+		}
+	};
+	const newFile = async (path) => {
+		await page.getByRole("button", { name: "New file", exact: true }).click();
+		await page.getByTestId("prompt-input").fill(path);
+		await page.getByTestId("prompt-confirm").click();
+		await page.locator(".prompt-dialog").waitFor({ state: "detached" });
+		await page.waitForFunction((p) => document.querySelector(".cm-content")?.getAttribute("aria-label") === p, path);
+	};
+	const enc = (t) => new TextEncoder().encode(t);
+	const importZip = async (name, entries) => {
+		await page.locator('[aria-label="Import a project zip"] input[type=file]').setInputFiles({ name, mimeType: "application/zip", buffer: Buffer.from(zipSync(entries)) });
+		await page.getByRole("button", { name: "Replace project" }).click();
+		await page.getByText(`Imported ${name}`).first().waitFor({ timeout: 60_000 });
+		await page.waitForFunction(() => document.querySelector('[data-testid="sync-state"]')?.textContent?.includes("Synced"), null, { timeout: 60_000 });
+	};
+
+	// A leading dash is a name, not an option.
+	await newFile("-dash.md");
+	await page.keyboard.insertText("dash text");
+	await until("-dash.md in the guest", async () => (await guestSh("cat ./-dash.md")).includes("dash text"));
+	log("a file named -dash.md is written");
+
+	// A save does not follow a symlinked folder out of /work.
+	await guestSh("rm -f /tmp/evil.txt; ln -sfn /tmp linkdir");
+	await newFile("linkdir/evil.txt");
+	await page.keyboard.insertText("x");
+	await page.waitForFunction(() => document.querySelector('[data-testid="sync-state"]')?.textContent?.includes("Sync failed"), null, { timeout: 30_000 });
+	const escaped = await guestSh("[ -e /tmp/evil.txt ] && echo ESCAPED || echo STAYED; rm -f linkdir");
+	if (!escaped.includes("STAYED")) throw new Error(`a save followed linkdir out of /work: ${escaped}`);
+	log("a save into a symlinked folder fails instead of writing outside /work");
+
+	// Import: a file "assets" becomes the folder assets/, and back.
+	await importZip("folder.zip", { "slides.md": enc("# Folder\n"), "assets/logo.svg": enc("<svg/>") });
+	const svg = await guestSh("[ -d assets ] && cat assets/logo.svg; ls -a");
+	if (!svg.includes("<svg/>") || svg.includes("dash")) throw new Error(`after the folder import: ${svg}`);
+	await importZip("file.zip", { "slides.md": enc("# File\n"), assets: enc("now a file") });
+	const file = await guestSh("[ -f assets ] && cat assets");
+	if (!file.includes("now a file")) throw new Error(`after the file import: ${file}`);
+	log("imports swap a file for a folder and back");
+
+	// The guest replaces a file with one whose mtime is older: the page still sees it.
+	await guestSh("printf 'REPLACED-OLD' > /tmp/r && touch -t 200001010000 /tmp/r && mv /tmp/r assets");
+	await tree("assets").locator(".row").click();
+	await page.waitForFunction(() => document.querySelector(".cm-content")?.textContent?.includes("REPLACED-OLD"), null, { timeout: 30_000 });
+	log("a replacement with an older mtime reaches the editor");
+
+	// A newline in a name made in the guest is left out, and doesn't garble the rest.
+	await guestSh("printf n > \"$(printf 'bad\\nname.md')\"; printf ok > ok.md");
+	await tree("ok.md").waitFor({ timeout: 30_000 });
+	if (await page.locator('[data-testid="file-tree"] [data-path="name.md"], [data-testid="file-tree"] [data-path="bad"]').count()) throw new Error("the newline name split into two paths");
+	log("a name with a newline is left out; ok.md shows");
+	await shot(page, "4-edge-cases");
 	if (errors.length) log("page errors:", errors);
 	log("PASS");
 } catch (e) {

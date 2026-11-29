@@ -57,7 +57,10 @@ The preview pane shows that dev server. Vite's hot reload, Slidev's layouts,
   every start and restore the guest hashes `/work`, and the page pushes the
   files that differ in one `tar` and deletes the ones the project no longer
   has. Changes made inside the guest, by Slidev's side editor or the
-  terminal, come back through `inotifyd`. Projects export and import as
+  terminal, come back through `inotifyd`: the guest hashes the paths it
+  names and any file whose inode, size or times moved, and falls back to
+  polling if `inotifyd` exits. The page's writes, deletes, renames and
+  syncs reach the guest one at a time, in order. Projects export and import as
   zip, and import from a GitHub repository, folder or gist; the page
   fetches them, since the VM has no network.
 - **Terminal.** The bottom panel has a shell on a pty in `/work`. Once it

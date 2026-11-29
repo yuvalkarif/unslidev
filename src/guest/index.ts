@@ -99,6 +99,8 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 	/** A terminal was opened: the guest's state is the user's now, so it is not saved as the warm VM. */
 	let terminalUsed = false;
 	let restarting: Promise<void> | null = null;
+	/** A snapshot being taken: a terminal waits for it, so its shell is never in the warm VM. */
+	let snapshotting: Promise<unknown> | null = null;
 
 	const set = (phase: GuestPhase, message: string, extra: Partial<GuestStatus> = {}) => {
 		status = { phase, message, elapsedMs: t0 ? Math.round(performance.now() - t0) : 0, ...extra };
@@ -419,9 +421,13 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		}
 		if (terminalUsed) return hostLog("[guest] a terminal was opened: the warm guest is not saved");
 		await files.flushed();
+		if (terminalUsed) return hostLog("[guest] a terminal was opened: the warm guest is not saved");
+		if (vm !== k || stopped) return;
 		try {
 			const ts = performance.now();
-			const snap = await k.snapshot({ dropCaches: true });
+			const taking = k.snapshot({ dropCaches: true });
+			snapshotting = taking.catch(() => {});
+			const snap = await taking.finally(() => { snapshotting = null; });
 			const tsnap = performance.now() - ts;
 			const bytes = encodeSnapshot(snap) as Uint8Array<ArrayBuffer>;
 			const digest = await snapcache.sha256(bytes);
@@ -547,19 +553,25 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		async remove(path, opts) {
 			const p = projectPath(path);
 			for (const k of [...project.keys()]) if (within(k, p)) project.delete(k);
+			// Writes waiting for /work would bring the file back.
+			files.dropPending(p);
 			if (mounted) await files.remove(p, opts);
 		},
 		async rename(from, to) {
 			const a = projectPath(from), b = projectPath(to);
 			for (const [k, v] of [...project]) if (within(k, a)) { project.delete(k); project.set(b + k.slice(a.length), v); }
 			if (mounted) await files.rename(a, b);
+			else files.movePending(a, b);
 		},
 		async mkdir(path) {
 			if (mounted) await files.mkdir(path);
 		},
 		async syncProject(next: ProjectFiles) {
 			project = new Map(next);
-			if (!mounted) return { written: [], removed: [], kept: new Map() };
+			if (!mounted) {
+				files.dropPending();
+				return { written: [], removed: [], kept: new Map() };
+			}
 			return files.syncProject(project);
 		},
 		onFileChange(cb) {
@@ -576,6 +588,8 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		async openTerminal({ cols, rows }): Promise<GuestTerminal> {
 			if (!vm || !mounted) throw new Error("the guest is not running");
 			terminalUsed = true;
+			await snapshotting;
+			if (!vm || !mounted) throw new Error("the guest is not running");
 			const pty = await vm.spawn("sh", ["-l"], {
 				user: "root", cwd: WORK, cols, rows, detachable: true,
 				env: { PATH, LD_LIBRARY_PATH: "/opt/slidev/lib", HOME: "/root", PS1: "\\w # " },

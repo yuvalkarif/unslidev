@@ -114,17 +114,33 @@ export async function replaceAll(files: StoredFile[]): Promise<void> {
 	if (entry) legacySet(new TextDecoder().decode(entry.bytes));
 }
 
+export interface LoadedProject {
+	files: StoredFile[];
+	/** Why the store could not be used, when the deck came from localStorage (or the sample) instead. */
+	problem?: string;
+}
+
 /**
  * The project, after migrating the localStorage deck into an empty store
  * (or starting from `sample` when there is neither). Always has slides.md.
+ * When the store can't be read, or the migration can't commit, the deck
+ * comes from localStorage, never the sample over it.
  */
-export async function loadProject(sample: string): Promise<StoredFile[]> {
-	let files = await loadAll();
-	if (!files.some((f) => f.path === ENTRY)) {
-		const text = legacyGet() ?? sample;
-		const f = await makeFile(ENTRY, new TextEncoder().encode(text));
-		await apply([f]);
-		files = [...files, f];
+export async function loadProject(sample: string): Promise<LoadedProject> {
+	const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+	let files: StoredFile[];
+	try {
+		files = await loadAll();
+	} catch (e) {
+		const text = legacyGet();
+		return { files: [await makeFile(ENTRY, new TextEncoder().encode(text ?? sample))], problem: `reading the saved project failed: ${message(e)}` };
 	}
-	return files;
+	if (files.some((f) => f.path === ENTRY)) return { files };
+	const f = await makeFile(ENTRY, new TextEncoder().encode(legacyGet() ?? sample));
+	try {
+		await apply([f]);
+	} catch (e) {
+		return { files: [...files, f], problem: `moving slides.md into the project store failed: ${message(e)}` };
+	}
+	return { files: [...files, f] };
 }

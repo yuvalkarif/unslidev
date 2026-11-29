@@ -68,16 +68,22 @@ export const within = (p: string, dir: string) => p === dir || p.startsWith(`${d
 const TEXT_EXT = new Set(["md", "markdown", "vue", "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "json", "jsonc", "css", "scss", "sass", "less", "postcss", "html", "htm", "svg", "yaml", "yml", "txt", "csv", "toml", "xml", "gitignore", "npmrc", "env", "editorconfig"]);
 const KNOWN_BINARY = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "bmp", "mp4", "webm", "mov", "mp3", "wav", "ogg", "woff", "woff2", "ttf", "otf", "eot", "pdf", "zip", "gz", "wasm"]);
 
-/** Whether the editor should open this file as text. */
+/**
+ * Whether the editor should open this file as text: the editor writes UTF-8
+ * back, so with its bytes, only a file that is UTF-8 (UTF-16 with a BOM, or
+ * Latin-1, opens read-only) and has no NUL bytes in its start.
+ */
 export function isTextFile(path: string, bytes?: Uint8Array): boolean {
 	const ext = extName(path);
-	if (TEXT_EXT.has(ext)) return true;
 	if (KNOWN_BINARY.has(ext)) return false;
-	if (!bytes) return !ext || baseName(path).startsWith(".");
+	if (!bytes) return TEXT_EXT.has(ext) || !ext || baseName(path).startsWith(".");
+	if (bytes.length >= 2 && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff))) return false;
 	const n = Math.min(bytes.length, 8000);
 	for (let i = 0; i < n; i++) if (bytes[i] === 0) return false;
 	try {
-		new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, n));
+		// Whole files up to 4 MiB; past that, the start (stream: a character cut at the end is fine).
+		const all = bytes.length <= 4 * 2 ** 20;
+		new TextDecoder("utf-8", { fatal: true }).decode(all ? bytes : bytes.subarray(0, 64 * 1024), { stream: !all });
 		return true;
 	} catch {
 		return false;

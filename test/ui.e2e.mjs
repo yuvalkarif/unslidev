@@ -3,7 +3,7 @@
 //   2. node test/ui.e2e.mjs            (UI_URL=... to point elsewhere)
 // Writes screenshots to test-results/ui-*.png.
 import { mkdir, readFile } from "node:fs/promises";
-import { unzipSync } from "fflate";
+import { unzipSync, zipSync } from "fflate";
 import { chromium } from "playwright";
 
 const BASE = process.env.UI_URL ?? "http://localhost:5174/";
@@ -402,6 +402,191 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 			return { scroll: document.documentElement.scrollWidth - vw, bad };
 		});
 		assert(o.scroll <= 0 && o.bad.length === 0, JSON.stringify(o));
+	});
+	await context.close();
+}
+
+// ---------------------------------------------------------------- store and edits
+// Each context starts with an empty IndexedDB. SHA-256 is slowed down so a
+// store write is still in flight when the next action comes.
+async function storePage({ slowDigestMs = 0, init } = {}) {
+	const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+	const page = await context.newPage();
+	page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+	await page.addInitScript(({ ms, setup }) => {
+		if (!sessionStorage.getItem("e2e-init")) {
+			localStorage.clear();
+			localStorage.setItem("unslidev:rail", "files");
+			if (setup) new Function(setup)();
+			sessionStorage.setItem("e2e-init", "1");
+		}
+		if (ms) {
+			const digest = crypto.subtle.digest.bind(crypto.subtle);
+			crypto.subtle.digest = (alg, data) => new Promise((r) => setTimeout(r, window.__digestMs ?? ms)).then(() => digest(alg, data));
+		}
+	}, { ms: slowDigestMs, setup: init ?? "" });
+	await page.goto(new URL("?mock", BASE).href);
+	await page.locator(".cm-editor .cm-content").waitFor();
+	return { context, page };
+}
+const readyIn = (page) => page.waitForFunction(() => document.querySelector('[data-testid="status-phase"]')?.textContent === "Ready", null, { timeout: 15000 });
+/** The store's paths once `ok(paths)` holds, or after `ms`. */
+async function storedWhen(page, ok, ms = 9000) {
+	const until = Date.now() + ms;
+	for (;;) {
+		const keys = await storedPaths(page);
+		if (ok(keys) || Date.now() > until) return keys;
+		await page.waitForTimeout(250);
+	}
+}
+const storedPaths = (page) => page.evaluate(() => new Promise((resolve, reject) => {
+	const req = indexedDB.open("unslidev-projects", 1);
+	req.onerror = () => reject(req.error);
+	req.onsuccess = () => {
+		const r = req.result.transaction("files").objectStore("files").getAllKeys();
+		r.onsuccess = () => { resolve(r.result); req.result.close(); };
+		r.onerror = () => reject(r.error);
+	};
+}));
+async function newFile(page, path) {
+	await page.getByRole("button", { name: "New file", exact: true }).click();
+	await page.getByTestId("prompt-input").fill(path);
+	await page.getByTestId("prompt-confirm").click();
+	await page.locator(".prompt-dialog").waitFor({ state: "detached" });
+	await page.waitForFunction((p) => document.querySelector(".cm-content")?.getAttribute("aria-label") === p, path);
+}
+async function treeAction(page, path, item) {
+	await page.locator(`[data-testid="file-tree"] [data-path="${path}"] .row`).first().click({ button: "right" });
+	await page.getByRole("menuitem", { name: item }).click();
+}
+
+{
+	const { context, page } = await storePage({ slowDigestMs: 400 });
+
+	await check("Save during boot waits for the store: the edit survives a reload at once", async () => {
+		assert((await page.getByTestId("status-phase").innerText()) !== "Ready", "still booting");
+		await page.locator(".cm-content").click();
+		await page.keyboard.press("Control+Home");
+		await page.keyboard.insertText("SAVE-MARKER\n");
+		await page.keyboard.press("Control+s");
+		await page.getByText("Saved locally", { exact: true }).waitFor({ timeout: 5000 });
+		await page.reload();
+		await page.locator(".cm-content").waitFor();
+		await page.waitForFunction(() => document.querySelector(".cm-content")?.textContent?.includes("SAVE-MARKER"), null, { timeout: 3000 });
+	});
+
+	await check("an edit still being stored doesn't bring back a file deleted after it", async () => {
+		await readyIn(page);
+		await newFile(page, "notes.txt");
+		await page.evaluate(() => (window.__digestMs = 2500));
+		await page.keyboard.insertText("draft");
+		await page.waitForTimeout(350); // the store write has started, and waits on SHA-256
+		await treeAction(page, "notes.txt", "Delete…");
+		await page.getByRole("button", { name: "Delete", exact: true }).click();
+		await page.waitForTimeout(3500); // past the slow write: a stale put has landed by now
+		const keys = await storedWhen(page, (k) => !k.includes("notes.txt"));
+		assert(!keys.includes("notes.txt"), `the store still has notes.txt: ${keys.join(", ")}`);
+		assert(!(await page.evaluate(() => window.__mockFs.has("notes.txt"))), "the guest still has notes.txt");
+		await page.evaluate(() => (window.__digestMs = 400));
+	});
+
+	await check("an edit still being stored lands on the renamed path, not the old one", async () => {
+		await newFile(page, "a.txt");
+		await page.evaluate(() => (window.__digestMs = 2500));
+		await page.keyboard.insertText("moved text");
+		await page.waitForTimeout(350);
+		await treeAction(page, "a.txt", "Rename…");
+		await page.getByTestId("prompt-input").fill("b.txt");
+		await page.getByTestId("prompt-confirm").click();
+		await page.locator(".prompt-dialog").waitFor({ state: "detached" });
+		await page.waitForTimeout(3500);
+		const keys = await storedWhen(page, (k) => !k.includes("a.txt") && k.includes("b.txt"));
+		assert(!keys.includes("a.txt") && keys.includes("b.txt"), `stored: ${keys.join(", ")}`);
+		await page.waitForFunction(() => new TextDecoder().decode(window.__mockFs.get("b.txt") ?? new Uint8Array()) === "moved text" && !window.__mockFs.has("a.txt"), null, { timeout: 3000 });
+		await page.evaluate(() => (window.__digestMs = 0));
+	});
+
+	await check("a renamed file keeps its undo history", async () => {
+		await page.locator('[data-testid="file-tabs"] [data-path="b.txt"]').click();
+		await page.waitForFunction(() => document.querySelector(".cm-content")?.getAttribute("aria-label") === "b.txt");
+		await page.locator(".cm-content").click();
+		await page.keyboard.press("Control+z");
+		await page.waitForFunction(() => document.querySelector(".cm-content")?.textContent === "", null, { timeout: 2000 });
+	});
+
+	await check("closing the active tab drops its editor state: a recreated file opens empty", async () => {
+		await newFile(page, "old.txt");
+		await page.keyboard.insertText("old notes");
+		await page.waitForFunction(() => new TextDecoder().decode(window.__mockFs.get("old.txt") ?? new Uint8Array()) === "old notes", null, { timeout: 3000 });
+		await page.getByRole("button", { name: "Close old.txt" }).click();
+		await page.waitForFunction(() => document.querySelector(".cm-content")?.getAttribute("aria-label") !== "old.txt");
+		await treeAction(page, "old.txt", "Delete…");
+		await page.getByRole("button", { name: "Delete", exact: true }).click();
+		await page.waitForFunction(() => !window.__mockFs.has("old.txt"));
+		await newFile(page, "old.txt");
+		const text = await page.locator(".cm-content").innerText();
+		assert(!text.includes("old notes"), `the editor shows: ${JSON.stringify(text)}`);
+		await page.waitForFunction(() => window.__mockFs.get("old.txt")?.length === 0);
+	});
+
+	const importZip = (entries) =>
+		page.locator('[aria-label="Import a project zip"] input[type=file]').setInputFiles({ name: "deck.zip", mimeType: "application/zip", buffer: Buffer.from(zipSync(entries)) });
+	const enc = (t) => new TextEncoder().encode(t);
+
+	await check("zip import rejects names that collide once normalized, and names leaving the project", async () => {
+		await importZip({ "deck/slides.md": enc("# A\n"), "deck/x//y.md": enc("1"), "deck/x/y.md": enc("2") });
+		await page.getByText(/are both x\/y\.md/).waitFor({ timeout: 5000 });
+		await importZip({ "slides.md": enc("# A\n"), "../evil.md": enc("x") });
+		await page.getByText(/points outside the project/).waitFor({ timeout: 5000 });
+		await importZip({ "slides.md": enc("# A\n"), assets: enc("x"), "assets/logo.svg": enc("<svg/>") });
+		await page.getByText("assets is both a file and a folder").waitFor({ timeout: 5000 });
+		assert(!(await page.getByRole("alertdialog").count()), "no import was offered");
+	});
+
+	await check("zip import strips one top folder and takes names starting with a dash", async () => {
+		await importZip({ "deck/slides.md": enc("# Imported deck\n"), "deck/-notes.md": enc("dash") });
+		await page.getByRole("button", { name: "Replace project" }).click();
+		await page.getByText("Imported deck.zip").waitFor({ timeout: 20000 });
+		await page.waitForFunction(() => new TextDecoder().decode(window.__mockFs.get("-notes.md") ?? new Uint8Array()) === "dash" && !window.__mockFs.has("b.txt"));
+		await page.waitForFunction(() => document.querySelector('[data-testid="sync-state"]')?.textContent?.includes("Synced"), null, { timeout: 3000 });
+	});
+
+	await check("a UTF-16 text file opens read-only instead of being rewritten as UTF-8", async () => {
+		const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByTestId("upload").click()]);
+		await chooser.setFiles({ name: "utf16.txt", mimeType: "text/plain", buffer: Buffer.from([0xff, 0xfe, 0x68, 0, 0x69, 0]) });
+		await page.getByTestId("binary-view").waitFor();
+	});
+	await context.close();
+}
+
+for (const [name, sabotage] of [
+	["the store can't be read", `IDBDatabase.prototype.transaction = function () { throw new DOMException("broken for the test", "UnknownError"); };`],
+	["moving the deck into the store can't commit", `const t = IDBDatabase.prototype.transaction; IDBDatabase.prototype.transaction = function (s, mode) { if (mode === "readwrite") throw new DOMException("read-only for the test", "UnknownError"); return t.call(this, s, mode); };`],
+]) {
+	const legacy = "---\ntitle: Legacy\n---\n\n# Legacy deck\n";
+	const init = `localStorage.setItem("unslidev:slides.md", ${JSON.stringify(legacy)});`;
+	const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+	const page = await context.newPage();
+	page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+	await page.addInitScript(({ init, sabotage }) => {
+		if (!sessionStorage.getItem("e2e-init")) {
+			localStorage.clear();
+			new Function(init)();
+			sessionStorage.setItem("e2e-init", "1");
+		}
+		new Function(sabotage)();
+	}, { init, sabotage });
+	await check(`when ${name}, the deck from localStorage opens, not the sample`, async () => {
+		await page.goto(new URL("?mock", BASE).href);
+		await page.locator(".cm-content").waitFor();
+		await page.waitForFunction(() => document.querySelector(".cm-content")?.textContent?.includes("Legacy deck"), null, { timeout: 3000 });
+		await page.getByText("Opened the copy of slides.md this browser kept").waitFor({ timeout: 3000 });
+		await page.locator(".cm-content").click();
+		await page.keyboard.press("Control+End");
+		await page.keyboard.insertText("\nmore\n");
+		await page.waitForTimeout(600);
+		const kept = await page.evaluate(() => localStorage.getItem("unslidev:slides.md"));
+		assert(kept?.includes("# Legacy deck") && kept.includes("more"), `localStorage: ${JSON.stringify(kept?.slice(0, 80))}`);
 	});
 	await context.close();
 }

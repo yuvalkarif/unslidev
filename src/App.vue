@@ -197,11 +197,16 @@ async function reset() {
 	goTo(1);
 }
 async function save() {
-	await session.flush();
-	showToast(ready.value ? "Saved and synced to the VM" : "Saved locally", {
-		description: ready.value ? undefined : "It syncs as soon as the VM is up.",
-		type: "success",
-	});
+	let guest: string;
+	try {
+		({ guest } = await project.save());
+	} catch (e) {
+		showToast("Couldn't save to the browser's storage", { description: e instanceof Error ? e.message : String(e), type: "error" });
+		return;
+	}
+	if (guest === "synced") showToast("Saved and synced to the VM", { type: "success" });
+	else if (guest === "queued") showToast("Saved locally", { description: "It syncs as soon as the VM is up.", type: "success" });
+	else showToast("Saved locally, but the VM didn't take it", { description: guest, type: "error" });
 }
 
 function run(action: string) {
@@ -246,7 +251,7 @@ function run(action: string) {
 		case "focus-editor":
 			return editor.value?.focus();
 		case "retry":
-			return void session.boot(doc.value, project.extraFiles());
+			return void session.boot(project.allFiles);
 		case "files":
 			setOutline(true);
 			railTab.value = "files";
@@ -386,19 +391,25 @@ const tone = computed(() => {
 const coarse = matchMedia("(pointer: coarse)").matches;
 
 const onFocus = () => void (ready.value && session.guest.value?.pollFiles());
+const onHide = () => void project.flushStore().catch(() => {});
 onMounted(async () => {
 	requestAnimationFrame(syncPanels);
 	window.addEventListener("focus", onFocus);
+	window.addEventListener("pagehide", onHide);
 	try {
-		await project.load(sample);
+		const problem = await project.load(sample);
+		if (problem) showToast("Opened the copy of slides.md this browser kept", { description: `The project store isn't usable (${problem}), so other files may be missing.`, type: "error" });
 	} catch (e) {
 		showToast("Couldn't load the saved project", { description: e instanceof Error ? e.message : String(e), type: "error" });
 	}
 	initial.value = doc.value = project.text(ENTRY) ?? sample;
 	loaded.value = true;
-	void session.boot(doc.value, project.extraFiles());
+	void session.boot(project.allFiles);
 });
-onBeforeUnmount(() => window.removeEventListener("focus", onFocus));
+onBeforeUnmount(() => {
+	window.removeEventListener("focus", onFocus);
+	window.removeEventListener("pagehide", onHide);
+});
 </script>
 
 <template>

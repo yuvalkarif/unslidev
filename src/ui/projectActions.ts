@@ -26,7 +26,7 @@ export function projectActions(project: Project, toast: Toast, open: (path: stri
 		const p = safePath(join(dir, v));
 		if (!p) return "Use a path inside the project, without .. or node_modules";
 		if (project.files.value.has(p) || project.paths.value.some((x) => x.startsWith(`${p}/`))) return `${p} exists already`;
-		return null;
+		return project.conflict(p);
 	};
 
 	async function createFile(dir = "") {
@@ -100,9 +100,15 @@ export function projectActions(project: Project, toast: Toast, open: (path: stri
 	}
 
 	async function upload(files: File[], dir = "public") {
-		const list = await Promise.all(files.map(async (f) => ({ path: join(dir, f.name), bytes: new Uint8Array(await f.arrayBuffer()) })));
-		const bad = list.filter((f) => !safePath(f.path));
-		const ok = list.filter((f) => safePath(f.path));
+		const { IMPORT_MAX_BYTES, IMPORT_MAX_FILES } = await import("../project/archive.ts");
+		const size = files.reduce((n, f) => n + f.size, 0);
+		if (files.length > IMPORT_MAX_FILES || size > IMPORT_MAX_BYTES) {
+			return toast("Couldn't add the files", { description: `At most ${IMPORT_MAX_FILES} files and ${IMPORT_MAX_BYTES / 2 ** 20} MiB at once.`, type: "error" });
+		}
+		const bad = files.filter((f) => !safePath(join(dir, f.name)));
+		const list: Array<{ path: string; bytes: Uint8Array }> = [];
+		for (const f of files) if (safePath(join(dir, f.name))) list.push({ path: join(dir, f.name), bytes: new Uint8Array(await f.arrayBuffer()) });
+		const ok = list;
 		if (bad.length) toast(`Skipped ${bad.length} file${bad.length === 1 ? "" : "s"}`, { description: "Their names can't be used in the project.", type: "error" });
 		if (!ok.length) return;
 		const replaced = ok.filter((f) => project.files.value.has(safePath(f.path)!));
@@ -139,7 +145,7 @@ export function projectActions(project: Project, toast: Toast, open: (path: stri
 	async function importZip(file: File) {
 		try {
 			const { unzipProject } = await import("../project/archive.ts");
-			const files = unzipProject(new Uint8Array(await file.arrayBuffer()));
+			const files = await unzipProject(file);
 			await replaceWith(files, file.name);
 		} catch (e) {
 			toast("Couldn't import the zip", { description: message(e), type: "error" });
