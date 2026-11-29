@@ -54,8 +54,17 @@ The preview pane shows that dev server. Vite's hot reload, Slidev's layouts,
   dependencies and Node's compile cache into `/app`. `image/manifest.mjs`
   records each image's size and hash, and the guest checks them at boot.
 - **Warm starts.** Once the preview loads, the page saves a snapshot of the VM
-  to IndexedDB. On the next visit it checks the snapshot's size and SHA-256,
-  then restores it instead of booting and starting Slidev again.
+  to IndexedDB. On the next visit it checks the snapshot's size and a digest
+  of samples of it, then restores it instead of booting and starting Slidev
+  again. The snapshot is keyed on the images' SHA-256 from `manifest.json`,
+  not on their URLs or ETags, so a deploy doesn't throw it away.
+- **Browser caches.** After the first start, the page checks each image
+  against its SHA-256 and keeps it in the Cache API. The app's service
+  worker, `public/coi-sw.js`, serves it from there with Range support, so
+  later visits download nothing and skip the in-guest check. The preview's
+  service worker keeps Vite's immutable modules (`?v=<hash>`) in the Cache
+  API too, so a restored guest serves most of the first slide's modules
+  without a trip through the guest.
 
 Measured in headless Chrome 151 on an 8-core Linux machine:
 
@@ -90,7 +99,8 @@ cross-origin isolated and the kernel can use several worker CPUs. Open
 deploys it to Pages on every push. Pages can't send COOP and COEP headers.
 `src/coi.ts` registers a service worker, `public/coi-sw.js`, that adds them to
 the document and to its workers' scripts. The first visit reloads once to
-pick up that worker.
+pick up that worker. The same worker serves the cached disk images on every
+host.
 
 The workflow doesn't build the Slidev image. After `pnpm image`, run
 `pnpm release-image` to upload the image as a GitHub release, then commit the

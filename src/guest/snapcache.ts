@@ -5,12 +5,17 @@
 // warming Vite again. One saved guest: a newer save replaces it.
 //
 // Two records, so that a save counts only once it is whole: "data" (the
-// bytes) and "meta" (what they are, their size and SHA-256). A save first
+// bytes) and "meta" (what they are, their size and digest). A save first
 // replaces the data and deletes the meta in one transaction, then, once that
 // has committed, writes the meta (durability "strict"). A tab closed or a
 // browser killed in between leaves data without meta: nothing to restore,
 // and the next save overwrites it. A load checks size and digest before the
 // bytes are used.
+//
+// The digest is a SHA-256 of samples (4 KiB of every MiB, and the last 4
+// KiB), not of the whole ~600 MB: that cost about a second on each restore.
+// The size catches a truncated record, the samples catch damage that is not
+// tiny, and decodeSnapshot() checks the snapshot's structure.
 
 const DB = "unslidev-guest";
 const STORE = "snapshots";
@@ -22,7 +27,7 @@ const LEGACY = "slidev";
 export interface SnapMeta {
 	/** Bump when what the guest runs (commands, mounts, flags) changes: older saves are ignored. */
 	format: number;
-	/** What the disks were when it was saved (URL + ETag + size): a restore needs the same images. */
+	/** What the disks were when it was saved (their SHA-256, else URL + ETag + size): a restore needs the same images. */
 	disks: string[];
 	cpus: number;
 	memoryMiB: number;
@@ -31,8 +36,8 @@ export interface SnapMeta {
 	port: number;
 	savedAt: number;
 	bytes: number;
-	/** SHA-256 of the data, hex. */
-	sha256: string;
+	/** digest() of the data. */
+	digest: string;
 }
 
 function open(): Promise<IDBDatabase> {
@@ -61,13 +66,26 @@ async function tx<T>(mode: IDBTransactionMode, durability: IDBTransactionDurabil
 }
 
 const hex = (b: ArrayBuffer) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
-export const sha256 = async (data: Uint8Array<ArrayBuffer>) => hex(await crypto.subtle.digest("SHA-256", data));
+const STRIDE = 2 ** 20;
+const SAMPLE = 4096;
+
+/** SHA-256 over the length and samples of the data: 4 KiB of every MiB, and the last 4 KiB. */
+export async function digest(data: Uint8Array<ArrayBuffer>): Promise<string> {
+	const n = data.byteLength;
+	const parts: Uint8Array[] = [new TextEncoder().encode(`${n}:`)];
+	for (let at = 0; at < n; at += STRIDE) parts.push(data.subarray(at, Math.min(n, at + SAMPLE)));
+	parts.push(data.subarray(Math.max(0, n - SAMPLE)));
+	const buf = new Uint8Array(parts.reduce((s, p) => s + p.length, 0));
+	let o = 0;
+	for (const p of parts) { buf.set(p, o); o += p.length; }
+	return `s1:${hex(await crypto.subtle.digest("SHA-256", buf))}`;
+}
 
 /** The meta of a complete save, or null. */
 export async function loadMeta(): Promise<SnapMeta | null> {
 	try {
 		const m = await tx<SnapMeta>("readonly", "default", (s) => s.get(META) as IDBRequest<SnapMeta>);
-		return m && typeof m.sha256 === "string" && m.bytes > 0 ? m : null;
+		return m && typeof m.digest === "string" && m.bytes > 0 ? m : null;
 	} catch {
 		return null;
 	}
@@ -79,8 +97,7 @@ export async function loadData(meta: SnapMeta): Promise<Uint8Array<ArrayBuffer>>
 	if (!(blob instanceof Blob)) throw new Error("its data is missing");
 	if (blob.size !== meta.bytes) throw new Error(`its data has ${blob.size} bytes, not ${meta.bytes}`);
 	const data = new Uint8Array(await blob.arrayBuffer());
-	const d = await sha256(data);
-	if (d !== meta.sha256) throw new Error("its data does not match its digest");
+	if ((await digest(data)) !== meta.digest) throw new Error("its data does not match its digest");
 	return data;
 }
 
