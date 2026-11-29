@@ -26,6 +26,7 @@ import type { GuestPhase, GuestStatus, SlidevGuest } from "./types.ts";
 import { newVmId, servePreview, type PreviewServer } from "./preview.ts";
 import * as diskcache from "./diskcache.ts";
 import * as snapcache from "./snapcache.ts";
+import { hold, type Release } from "./locks.ts";
 import { serviceWorker, swSupported } from "./sw.ts";
 
 export type * from "./types.ts";
@@ -108,6 +109,19 @@ function rebaseDisks(snap: KernelSnapshot, disks: Disk[]) {
 	});
 }
 
+/**
+ * The manifest's name for the image at `url`: the entry whose URL (resolved
+ * beside the manifest) is `url` exactly, query included, the fragment aside.
+ * Else null: another image, or the same path with a query that may pick
+ * other bytes.
+ */
+export function manifestKey(url: string, m: Manifest | null, manifestUrl: string): string | null {
+	if (!m) return null;
+	const want = new URL(url);
+	want.hash = "";
+	return Object.keys(m).find((k) => new URL(k, manifestUrl).href === want.href) ?? null;
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 const mib = (n: number) => `${(n / 2 ** 20).toFixed(0)} MiB`;
@@ -132,6 +146,10 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 	let cacheMode = opts.cache ?? true;
 	/** Marks the running guest's images as used (diskcache.touch()) every hour. */
 	let touchTimer: ReturnType<typeof setInterval> | undefined;
+	/** The shared locks on this guest's images (diskcache.holdDisk()), by SHA-256: held until teardown(). */
+	const diskLocks = new Map<string, Promise<Release>>();
+	/** The lock "kw-vm-<vmId>" of the guest this page runs (or restores): held until teardown(). */
+	let vmLock: Release | null = null;
 
 	// writeSlides(): the newest markdown wins; writes run one at a time, and a
 	// burst of calls while one is in flight ends in a single write of the last.
@@ -254,25 +272,29 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 
 	/**
 	 * Where the kernel reads each image, and what it should hold. The
-	 * manifest describes an image only if its URL is the manifest's own
-	 * neighbour of that name (an explicit ?distro= or ?image= elsewhere is
-	 * not the image the manifest lists). An image the manifest describes, by
-	 * SHA-256, and that the disk cache (diskcache.ts) serves comes from
-	 * there, already checked. Otherwise from its network URL, probed for its
-	 * size and validator, and checked in the guest (md5).
+	 * manifest describes an image only if its URL, query included, is the
+	 * manifest's own neighbour of that name (an explicit ?distro= or ?image=
+	 * elsewhere, or with a query of its own, is not the image the manifest
+	 * lists). An image the manifest describes, by SHA-256, and that the disk
+	 * cache (diskcache.ts) serves comes from there, already checked; this
+	 * guest holds its lock (diskcache.holdDisk()) from before the lookup until
+	 * it stops, so no prune() drops it meanwhile. Otherwise from its network
+	 * URL (with `bust` added: past the HTTP cache), probed for its size and
+	 * validator, and checked in the guest (md5).
 	 */
-	async function resolveDisks(urls: string[], m: Manifest | null, manifestUrl: string, useCache: boolean): Promise<Disk[]> {
+	async function resolveDisks(urls: string[], m: Manifest | null, manifestUrl: string, bust: (u: string) => string, useCache: boolean): Promise<Disk[]> {
 		if (!m) hostLog("[guest] no images manifest: the disk bytes are not checked");
-		const dir = new URL(".", manifestUrl).href;
-		return Promise.all(urls.map(async (net): Promise<Disk> => {
-			const plain = new URL(net);
-			plain.search = "";
-			plain.hash = "";
-			const rel = plain.href.startsWith(dir) ? plain.href.slice(dir.length) : "";
-			const name = rel || plain.pathname.split("/").pop() || net;
-			const e = rel && m && Object.hasOwn(m, rel) ? m[rel] : undefined;
+		return Promise.all(urls.map(async (asked): Promise<Disk> => {
+			const req = new URL(asked);
+			req.hash = "";
+			const rel = manifestKey(req.href, m, manifestUrl) ?? "";
+			const name = rel || req.pathname.split("/").pop() || asked;
+			const e = rel && m ? m[rel] : undefined;
 			const sha = e?.sha256;
-			const cached = useCache && e && sha ? await diskcache.cachedUrl(sha, name) : null;
+			const net = bust(req.href);
+			if (sha && !diskLocks.has(sha)) diskLocks.set(sha, diskcache.holdDisk(sha));
+			if (sha) await diskLocks.get(sha);
+			const cached = useCache && e && sha ? await diskcache.cachedUrl(sha, name, net, e.size) : null;
 			if (cached && e) return { name, url: cached, size: e.size, validator: `"${sha}"`, id: `${name}#sha256:${sha}`, want: null, sha: sha!, cached: true };
 			let size: number, validator: string;
 			try {
@@ -284,12 +306,12 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 				size = Number(/\/(\d+)\s*$/.exec(r.headers.get("content-range") ?? "")?.[1] ?? (r.status === 200 ? r.headers.get("content-length") : 0)) || 0;
 				validator = r.headers.get("etag") ?? r.headers.get("last-modified") ?? "";
 			} catch (err) {
-				throw new Error(`The disk image ${plain.pathname} is not reachable (${(err as Error)?.message ?? err})`);
+				throw new Error(`The disk image ${req.pathname} is not reachable (${(err as Error)?.message ?? err})`);
 			}
 			let want = e ?? null;
 			if (e && e.size !== size) { hostLog(`[guest] manifest.json says ${name} has ${e.size} bytes, the server ${size}: not checked (rebuild the manifest)`); want = null; }
 			// Keyed on the content where the manifest knows it: a deploy (a new ETag) keeps the saved guest.
-			const id = want && sha ? `${name}#sha256:${sha}` : `${plain.pathname}#${validator}#${size}`;
+			const id = want && sha ? `${name}#sha256:${sha}` : `${req.pathname}${req.search}#${validator}#${size}`;
 			return { name, url: net, size, validator, id, want, sha: want ? sha ?? null : null, cached: false };
 		}));
 	}
@@ -356,17 +378,18 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		const busted = (u: string) => bust ? `${u}${u.includes("?") ? "&" : "?"}v=${bust}` : u;
 		// VITE_IMAGES_BASE: PR previews on GitHub Pages share the main site's images.
 		const images = import.meta.env.VITE_IMAGES_BASE ?? `${import.meta.env.BASE_URL}images/`;
-		const distroNet = busted(abs(opts.distroUrl ?? `${images}alpine.erofs`));
-		const imageNet = busted(abs(opts.imageUrl ?? `${images}slidev.erofs`));
+		// As asked: the manifest matches these, and busted() is added only for the fetch.
+		const distroUrl = abs(opts.distroUrl ?? `${images}alpine.erofs`);
+		const imageUrl = abs(opts.imageUrl ?? `${images}slidev.erofs`);
 
 		if (cacheMode === "fresh") { await snapcache.drop(); cacheMode = true; }
 		const appBase = import.meta.env.BASE_URL;
 		const metaP = cacheMode ? snapcache.loadMeta() : Promise.resolve(null);
-		const manifestUrl = new URL("manifest.json", imageNet).href;
+		const manifestUrl = new URL("manifest.json", imageUrl).href;
 		const manifest = await loadManifest(manifestUrl);
-		const diskUrls = [distroNet, imageNet];
+		const diskUrls = [distroUrl, imageUrl];
 		// After damaged bytes (bust), the network only.
-		let disks = await resolveDisks(diskUrls, manifest, manifestUrl, !bust);
+		let disks = await resolveDisks(diskUrls, manifest, manifestUrl, busted, !bust);
 		// Images that no deployment has used for a while (diskcache.ts): never this manifest's.
 		void diskcache.prune(Object.values(manifest ?? {}).flatMap((e) => e.sha256 ? [e.sha256] : []))
 			.then((gone) => { if (gone.length) hostLog(`[guest] dropped ${gone.length} unused image${gone.length > 1 ? "s" : ""} from the browser's cache`); });
@@ -400,8 +423,11 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 				: "[guest] the saved guest is for other images or settings: booting fresh");
 			if (meta.appBase === appBase || meta.format !== SNAP_FORMAT) await snapcache.drop();
 		}
-		if (usable && !(await lockFree(meta.vmId))) hostLog("[guest] the saved guest runs in another tab: booting fresh");
-		else if (usable) {
+		// The saved guest's vmId lock, taken before its data is read and held while it runs: two tabs never restore it both.
+		const claimed = usable ? await hold(`kw-vm-${meta.vmId}`, { ifAvailable: true }) : null;
+		if (usable && !claimed) hostLog("[guest] the saved guest runs in another tab: booting fresh");
+		else if (usable && claimed) {
+			vmLock = claimed;
 			try {
 				const tr = performance.now();
 				set("booting", `Restoring the saved guest (${mib(meta.bytes)})`);
@@ -417,8 +443,12 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 				hostLog(`[guest] could not restore the saved guest (${(e as Error)?.message ?? e}): booting fresh`);
 				await snapcache.drop();
 				kernel = null;
+				vmLock = null;
+				claimed();
 			}
 		}
+		// A fresh guest: its new vmId's lock (nobody else has that vmId), held while it runs.
+		if (!kernel) vmLock = await hold(`kw-vm-${vmId}`);
 		// A fresh guest gets a new vmId: drop the preview responses cached for guests that no tab runs.
 		if (!kernel) void diskcache.prunePreviewCache([vmId, ...(meta && meta.vmId !== vmId ? [meta.vmId] : [])]);
 		if (!kernel) {
@@ -437,7 +467,7 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 				// the network URLs then, once.
 				if (stopped || !disks.some((d) => d.cached)) throw e;
 				hostLog(`[guest] the kernel could not start on the browser's cached images (${(e as Error)?.message ?? e}): reading them from the network`);
-				disks = await resolveDisks(diskUrls, manifest, manifestUrl, false);
+				disks = await resolveDisks(diskUrls, manifest, manifestUrl, busted, false);
 				kernel = await fresh();
 			}
 		}
@@ -528,12 +558,6 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		touchTimer = setInterval(() => { if (vm === k) diskcache.touch(shas); else clearInterval(touchTimer); }, 3600_000);
 	}
 
-	/** Whether no tab holds this vmId's lock (preview-ws.ts holds it while a guest serves it). */
-	async function lockFree(id: string): Promise<boolean> {
-		if (!navigator.locks) return true;
-		return navigator.locks.request(`kw-vm-${id}`, { ifAvailable: true }, (l) => l !== null);
-	}
-
 	/**
 	 * Once the preview has loaded (requests served, then quiet) save the VM:
 	 * its Vite then has every module transformed, which is most of the first
@@ -581,6 +605,15 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		}
 	}
 
+	/** Let go of the guest's locks: its vmId, its images. */
+	async function releaseLocks() {
+		vmLock?.();
+		vmLock = null;
+		const held = [...diskLocks.values()];
+		diskLocks.clear();
+		for (const r of await Promise.all(held)) r();
+	}
+
 	async function teardown() {
 		clearInterval(touchTimer);
 		mounted = false;
@@ -590,6 +623,7 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		preview?.close();
 		preview = null;
 		if (k) await k.stop().catch(() => {});
+		await releaseLocks();
 	}
 
 	const guest: SlidevGuest = {
@@ -618,7 +652,9 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 					}
 				}
 			};
-			starting = run().catch((e: unknown) => {
+			starting = run().catch(async (e: unknown) => {
+				// No guest came of it: its locks go now (a guest that runs keeps them until stop()).
+				if (!vm) await releaseLocks();
 				const msg = (e as Error)?.message ?? String(e);
 				if (!stopped) set("error", msg, { error: msg });
 				starting = null;

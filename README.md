@@ -66,8 +66,10 @@ The preview pane shows that dev server. Vite's hot reload, Slidev's layouts,
   later visits download nothing and skip the in-guest check. The page uses
   the cached image only after a one-byte request shows that the worker
   controlling it serves it. Main and its PR previews share these images, so
-  a page drops only images that its own manifest doesn't list and that no
-  page has used for 14 days. The preview's service worker keeps Vite's
+  a page drops only images that its own manifest doesn't list, that no
+  page has used for 14 days, and that no running guest holds a Web Lock on.
+  If a cached image disappears while a guest runs, the worker reads it from
+  its network URL instead. The preview's service worker keeps Vite's
   immutable modules (`?v=<hash>`) in the Cache API too, so a restored guest
   serves most of the first slide's modules without a trip through the
   guest.

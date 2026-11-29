@@ -7,6 +7,12 @@
 //      and drops it only after the grace period.
 //   4. prunePreviewCache() keeps the entries of live and locked vmIds only.
 //   5. A snapshot with one byte flipped anywhere fails loadData()'s digest.
+//   6. An image not in the cache (any more) comes from ?src= with the cached
+//      URL's ETag, only when ?size= matches.
+//   7. prune() keeps a stale image while a guest holds its lock.
+//   8. manifestKey() matches the whole URL: a query is another image.
+//   9. A vmId lock taken ifAvailable fails in a second tab while the first holds it.
+//  10. Two saves at once leave a meta that matches its data.
 //
 //   node test/cache.e2e.mjs        (uses BASE, default http://localhost:5173, or starts vite there)
 import { spawn } from "node:child_process";
@@ -69,15 +75,15 @@ try {
 	check(sw.missing === 404, `not cached: 404 (${sw.missing})`);
 
 	// ---- 2. cachedUrl() probes the controller ----
-	const good = await page.evaluate(async () => (await import("/src/guest/diskcache.ts")).cachedUrl("a".repeat(64), "x.erofs"));
-	check(good === `${BASE}/unslidev-disk-cache/${"a".repeat(64)}/x.erofs`, `cachedUrl() under coi-sw.js: the cache URL (${good})`);
+	const good = await page.evaluate(async () => (await import("/src/guest/diskcache.ts")).cachedUrl("a".repeat(64), "x.erofs", "https://example.test/x.erofs", 1000));
+	check(good === `${BASE}/unslidev-disk-cache/${"a".repeat(64)}/x.erofs?src=https%3A%2F%2Fexample.test%2Fx.erofs&size=1000`, `cachedUrl() under coi-sw.js: the cache URL (${good})`);
 	// A page under a worker without the disk cache (scope /test/fixtures/, more specific than /).
 	await page.evaluate(() => navigator.serviceWorker.register("/test/fixtures/no-disk-sw.js", { scope: "/test/fixtures/" }).then((r) =>
 		new Promise((res) => { const w = r.installing ?? r.waiting ?? r.active; if (w.state === "activated") res(); else w.addEventListener("statechange", () => w.state === "activated" && res()); })));
 	const old = await ctx.newPage();
 	await old.goto(`${BASE}/test/fixtures/page?mock`);
 	await old.waitForFunction(() => navigator.serviceWorker.controller?.scriptURL.endsWith("no-disk-sw.js"), null, { timeout: 15000 });
-	const bad = await old.evaluate(async () => (await import("/src/guest/diskcache.ts")).cachedUrl("a".repeat(64), "x.erofs"));
+	const bad = await old.evaluate(async () => (await import("/src/guest/diskcache.ts")).cachedUrl("a".repeat(64), "x.erofs", "https://example.test/x.erofs", 1000));
 	check(bad === null, `cachedUrl() under a worker without the disk cache: null (${bad})`);
 	await old.close();
 
@@ -157,6 +163,85 @@ try {
 	check(snap.same, `loadData() returns the saved bytes (64 MiB in ${Math.round(snap.loadMs)} ms)`);
 	check(snap.changed, "digest() changes when one byte outside the old samples flips");
 	check(/does not match its digest/.test(snap.error ?? ""), `loadData() refuses the flipped record (${snap.error})`);
+
+	// ---- 6. the worker's network fallback ----
+	const fb = await page.evaluate(async () => {
+		const src = new URL("/favicon.svg", location.href).href;
+		const bytes = new Uint8Array(await (await fetch(src, { cache: "no-store" })).arrayBuffer());
+		const sha = "c".repeat(64);
+		await (await caches.open("unslidev-disks")).delete(`/unslidev-disk-cache/${sha}`);
+		const url = (size) => `/unslidev-disk-cache/${sha}/x.erofs?${new URLSearchParams({ src, size: String(size) })}`;
+		const range = await fetch(url(bytes.length), { headers: { range: "bytes=2-9" }, cache: "no-store" });
+		const part = new Uint8Array(await range.arrayBuffer());
+		const head = await fetch(url(bytes.length), { method: "HEAD", cache: "no-store" });
+		const wrong = await fetch(url(bytes.length + 1), { headers: { range: "bytes=0-0" }, cache: "no-store" });
+		return {
+			s: range.status, etag: range.headers.get("etag"), cr: range.headers.get("content-range"),
+			same: part.length === 8 && part.every((b, i) => b === bytes[i + 2]),
+			head: head.status, headLen: head.headers.get("content-length"), size: bytes.length, wrong: wrong.status, sha,
+		};
+	});
+	check(fb.s === 206 && fb.same && fb.etag === `"${fb.sha}"` && fb.cr === `bytes 2-9/${fb.size}`, `not cached: the range from ?src= under the SHA-256 ETag (${JSON.stringify(fb)})`);
+	check(fb.head === 200 && fb.headLen === String(fb.size), `not cached: HEAD from ?src= (${fb.head}, ${fb.headLen})`);
+	check(fb.wrong === 404, `not cached, ?src= of another size: 404 (${fb.wrong})`);
+
+	// ---- 7. prune() and a guest's lock on its image ----
+	const locked = await page.evaluate(async () => {
+		const dc = await import("/src/guest/diskcache.ts");
+		const C = "3".repeat(64);
+		const cache = await caches.open("unslidev-disks");
+		await cache.put(`/unslidev-disk-cache/${C}`, new Response(new Uint8Array(4)));
+		const now = Date.now();
+		dc.touch([C], now - dc.GRACE_MS - 60_000); // stale
+		const release = await dc.holdDisk(C); // a guest (here, another tab's) runs on it
+		const r = { held: await dc.prune([], now) };
+		r.kept = !!(await cache.match(`/unslidev-disk-cache/${C}`));
+		release();
+		r.free = await dc.prune([], now);
+		r.after = !!(await cache.match(`/unslidev-disk-cache/${C}`));
+		r.C = C;
+		return r;
+	});
+	check(!locked.held.includes(locked.C) && locked.kept, "prune() keeps a stale image whose lock a guest holds");
+	check(locked.free.includes(locked.C) && !locked.after, "prune() drops it once the guest let go");
+
+	// ---- 8. manifestKey() ----
+	const keys = await page.evaluate(async () => {
+		const { manifestKey } = await import("/src/guest/index.ts");
+		const m = { "alpine.erofs": { size: 1, md5: "" } };
+		const mu = new URL("/images/manifest.json", location.href).href;
+		const k = (u) => manifestKey(new URL(u, location.href).href, m, mu);
+		return { plain: k("/images/alpine.erofs"), hash: k("/images/alpine.erofs#x"), query: k("/images/alpine.erofs?variant=custom"), other: k("/elsewhere/alpine.erofs") };
+	});
+	check(keys.plain === "alpine.erofs" && keys.hash === "alpine.erofs" && keys.query === null && keys.other === null, `manifestKey(): exact URL only (${JSON.stringify(keys)})`);
+
+	// ---- 9. the vmId lock across tabs ----
+	const second = await ctx.newPage();
+	await second.goto(`${BASE}/?mock`);
+	await page.evaluate(async () => { const { hold } = await import("/src/guest/locks.ts"); window.__vmLock = await hold("kw-vm-e2e", { ifAvailable: true }); });
+	const other = await second.evaluate(async () => { const { hold } = await import("/src/guest/locks.ts"); const r = await hold("kw-vm-e2e", { ifAvailable: true }); r?.(); return r !== null; });
+	await page.evaluate(() => window.__vmLock?.());
+	const afterRelease = await second.evaluate(async () => { const { hold } = await import("/src/guest/locks.ts"); const r = await hold("kw-vm-e2e", { ifAvailable: true }); r?.(); return r !== null; });
+	await second.close();
+	check(!other && afterRelease, `a second tab cannot claim a held vmId, and can once it is released (${other}, ${afterRelease})`);
+
+	// ---- 10. concurrent saves ----
+	const both = await page.evaluate(async () => {
+		const sc = await import("/src/guest/snapcache.ts");
+		const mk = async (fill, id, extra) => {
+			const data = new Uint8Array(4 * 2 ** 20 + extra).fill(fill);
+			return { data, meta: { format: 0, disks: [], cpus: 1, memoryMiB: 1, appBase: "/", vmId: id, port: 1, savedAt: 0, bytes: data.byteLength, digest: await sc.digest(data) } };
+		};
+		const a = await mk(1, "a", 1), b = await mk(2, "b", 2);
+		await Promise.all([sc.save(a.meta, a.data), sc.save(b.meta, b.data)]);
+		const meta = await sc.loadMeta();
+		if (!meta) return { vmId: null, error: "no meta" };
+		let error = null;
+		try { await sc.loadData(meta); } catch (e) { error = e.message; }
+		await sc.drop();
+		return { vmId: meta?.vmId, error };
+	});
+	check(both.vmId && both.error === null, `two saves at once: the meta (${both.vmId}) matches the data (${both.error ?? "ok"})`);
 } catch (e) {
 	failed = true;
 	console.error(`FAIL: ${e?.stack ?? e}`);

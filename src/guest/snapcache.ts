@@ -4,13 +4,13 @@
 // next start() restores it instead of booting Linux, starting Node and
 // warming Vite again. One saved guest: a newer save replaces it.
 //
-// Two records, so that a save counts only once it is whole: "data" (the
-// bytes) and "meta" (what they are, their size and digest). A save first
-// replaces the data and deletes the meta in one transaction, then, once that
-// has committed, writes the meta (durability "strict"). A tab closed or a
-// browser killed in between leaves data without meta: nothing to restore,
-// and the next save overwrites it. A load checks size and digest before the
-// bytes are used.
+// Two records: "data" (the bytes) and "meta" (what they are, their size and
+// digest), so that a start reads the meta alone to decide whether to
+// restore. A save writes both in one transaction (durability "strict"):
+// IndexedDB commits all of it or none, so two tabs saving at once never
+// leave one's meta beside the other's data, and a tab closed mid-save leaves
+// the previous save whole. A load checks size and digest before the bytes
+// are used.
 //
 // The digest covers every byte: a SHA-256 over the SHA-256s of each 8 MiB
 // chunk, a few chunks at a time, so that hashing never copies the whole
@@ -114,8 +114,7 @@ export async function loadData(meta: SnapMeta): Promise<Uint8Array<ArrayBuffer>>
 }
 
 export async function save(meta: SnapMeta, data: Uint8Array<ArrayBuffer>): Promise<void> {
-	await tx("readwrite", "relaxed", (s) => { s.delete(META); s.delete(LEGACY); s.put(new Blob([data]), DATA); });
-	await tx("readwrite", "strict", (s) => s.put(meta, META));
+	await tx("readwrite", "strict", (s) => { s.delete(LEGACY); s.put(new Blob([data]), DATA); s.put(meta, META); });
 }
 
 export async function drop(): Promise<void> {

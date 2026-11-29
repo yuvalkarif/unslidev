@@ -15,8 +15,12 @@
 //    worker controls with its page) is answered from there, Range requests
 //    included, with the SHA-256 as its ETag. A deploy then changes neither
 //    the bytes nor the disk's identity, so the browser downloads nothing and
-//    the saved guest stays good. Not in the cache: 404, and the page uses
-//    the network URL.
+//    the saved guest stays good. Not in the cache: the network URL the
+//    page put in the query (?src=<url>&size=<bytes>), the request's range
+//    of it, with the same ETag, so a guest whose image left the cache
+//    while it ran (another tab, a cleared cache) goes on reading. The
+//    response must have the size the page expects, or it is a 404. Without
+//    ?src=: 404, and the page uses the network URL.
 //
 // The preview's worker (vm-sw.js, scope <base>vm/) is more specific, so
 // preview documents stay its own.
@@ -58,8 +62,8 @@ async function isolated(req) {
 async function disk(req, url) {
 	const sha = url.pathname.slice(DISK_PREFIX.length).split("/")[0];
 	const hit = await (await caches.open(DISKS)).match(`${url.origin}${DISK_PREFIX}${sha}`);
-	if (!hit) return new Response("not cached\n", { status: 404, headers: { "cache-control": "no-store" } });
 	const etag = `"${sha}"`;
+	if (!hit) return network(req, url, etag);
 	const headers = {
 		"content-type": "application/octet-stream", "accept-ranges": "bytes", "etag": etag,
 		"cache-control": "no-store", "cross-origin-resource-policy": "same-origin",
@@ -90,4 +94,40 @@ async function disk(req, url) {
 		status: 206,
 		headers: { ...headers, "content-length": String(part.size), "content-range": `bytes ${start}-${end}/${size}` },
 	});
+}
+
+const notCached = () => new Response("not cached\n", { status: 404, headers: { "cache-control": "no-store" } });
+
+/**
+ * The image is not cached (any more): the same request to its network URL
+ * (?src=), past If-Range (the network's ETag is not the SHA-256), answered
+ * under the cached URL's ETag. Only an http(s) URL, and only when the
+ * total size matches ?size=: other bytes are not this image.
+ */
+async function network(req, url, etag) {
+	const src = url.searchParams.get("src");
+	const size = url.searchParams.get("size");
+	let target;
+	try { target = new URL(src ?? ""); } catch { return notCached(); }
+	if (!/^https?:$/.test(target.protocol) || !size) return notCached();
+	const headers = new Headers();
+	const range = req.headers.get("range");
+	if (range && req.method === "GET") headers.set("range", range);
+	let res;
+	try {
+		res = await fetch(target.href, { method: req.method === "HEAD" ? "HEAD" : "GET", headers, cache: "no-cache", credentials: "same-origin" });
+	} catch {
+		return new Response("network error\n", { status: 502, headers: { "cache-control": "no-store" } });
+	}
+	const total = res.status === 206 ? /\/(\d+)\s*$/.exec(res.headers.get("content-range") ?? "")?.[1] : res.headers.get("content-length");
+	if ((res.status !== 200 && res.status !== 206) || total !== size) {
+		res.body?.cancel().catch(() => {});
+		return res.status === 416 ? new Response(null, { status: 416, headers: { "content-range": `bytes */${size}` } }) : notCached();
+	}
+	const out = new Headers({
+		"content-type": "application/octet-stream", "accept-ranges": "bytes", "etag": etag,
+		"cache-control": "no-store", "cross-origin-resource-policy": "same-origin",
+	});
+	for (const h of ["content-length", "content-range"]) { const v = res.headers.get(h); if (v !== null) out.set(h, v); }
+	return new Response(req.method === "HEAD" ? null : res.body, { status: res.status, headers: out });
 }

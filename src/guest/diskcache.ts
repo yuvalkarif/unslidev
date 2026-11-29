@@ -14,12 +14,23 @@
 // Otherwise the kernel reads the image from its network URL as before, and
 // store() caches it once the guest is up.
 //
+// The cached URL carries the network URL and the size (?src=&size=): when
+// the entry is gone (another context pruned or cleared it, a newer worker),
+// coi-sw.js reads the range from there instead of answering 404, so a
+// running guest never loses its disk.
+//
 // Pruning: every deployment on the origin shares the cache, and a guest in
 // another tab may still read an image that this one has no use for. So
 // prune() never drops an image the current manifest lists, nor one that any
 // page used in the last GRACE_MS (localStorage keeps when each was last
 // used; a running guest refreshes it), and it runs at boot, never after a
-// store().
+// store(). A guest also holds the shared Web Lock "unslidev-disk-<sha256>"
+// for each image from before it looks the image up until it stops
+// (holdDisk()); prune() deletes an image only while it holds that lock
+// exclusively (ifAvailable: a guest that holds it keeps it), after reading
+// its last use again.
+
+import { hold, type Release } from "./locks.ts";
 
 const DISKS = "unslidev-disks";
 /** The preview relay's cache (public/vm-sw.js). */
@@ -56,15 +67,24 @@ export function touch(sha256s: string[], now = Date.now()) {
 	writeUsed(m);
 }
 
-/** The URL that serves this image from the cache, or null when it would not be served from there. */
-export async function cachedUrl(sha256: string, name: string): Promise<string | null> {
+/** Hold the shared lock that keeps prune() from dropping this image, until the release is called. */
+export async function holdDisk(sha256: string): Promise<Release> {
+	return (await hold(`unslidev-disk-${sha256}`, { mode: "shared" })) ?? (() => {});
+}
+
+/**
+ * The URL that serves this image from the cache, or null when it would not
+ * be served from there. `src` (the network URL) and `size` go in its query:
+ * the worker's fallback when the entry is gone.
+ */
+export async function cachedUrl(sha256: string, name: string, src: string, size: number): Promise<string | null> {
 	if (typeof caches === "undefined" || !navigator.serviceWorker?.controller) return null;
 	try {
 		const hit = await (await caches.open(DISKS)).match(key(sha256));
 		if (!hit) return null;
 		await hit.body?.cancel();
 		// Through whichever worker controls the page now: it must serve the image, not 404 it.
-		const url = `${key(sha256)}/${name}`;
+		const url = `${key(sha256)}/${name}?${new URLSearchParams({ src, size: String(size) })}`;
 		const r = await fetch(url, { headers: { range: "bytes=0-0" }, cache: "no-store" });
 		await r.body?.cancel();
 		if (r.status !== 206 || r.headers.get("etag") !== `"${sha256}"`) return null;
@@ -99,30 +119,44 @@ export async function store(url: string, sha256: string, size: number): Promise<
 /**
  * Drop the cached images that neither `keep` (the current manifest's) lists
  * nor any page used within GRACE_MS. An image with no record of use gets one
- * now, so it too stays for GRACE_MS. Returns the SHA-256s it dropped.
+ * now, so it too stays for GRACE_MS. An image whose lock a guest holds
+ * (holdDisk()) stays. Returns the SHA-256s it dropped.
  */
 export async function prune(keep: string[], now = Date.now()): Promise<string[]> {
 	if (typeof caches === "undefined") return [];
 	const used = readUsed();
 	if (!used) return [];
 	const dropped: string[] = [];
+	const present = new Set<string>();
+	const unseen: string[] = [];
 	try {
 		const cache = await caches.open(DISKS);
-		const present = new Set<string>();
 		for (const r of await cache.keys()) {
 			const sha = shaOf(r.url);
 			present.add(sha);
 			if (keep.includes(sha)) continue;
 			const last = used[sha];
-			if (typeof last !== "number") { used[sha] = now; continue; }
+			if (typeof last !== "number") { unseen.push(sha); continue; }
 			if (now - last < GRACE_MS) continue;
-			await cache.delete(r);
-			present.delete(sha);
-			dropped.push(sha);
+			// Another tab may have started a guest on it since `used` was read: decide under its lock.
+			const gone = await hold(`unslidev-disk-${sha}`, { ifAvailable: true }).then(async (release) => {
+				if (!release) return false;
+				try {
+					const again = readUsed()?.[sha];
+					if (typeof again !== "number" || now - again < GRACE_MS) return false;
+					return await cache.delete(r);
+				} finally { release(); }
+			});
+			if (gone) { present.delete(sha); dropped.push(sha); }
 		}
-		for (const s of Object.keys(used)) if (!present.has(s)) delete used[s];
-		writeUsed(used);
-	} catch { /* nothing cached */ }
+	} catch { return dropped; /* nothing cached */ }
+	// Apply only this prune's changes to the record as it is now: another tab may have touched it meanwhile.
+	const m = readUsed();
+	if (m) {
+		for (const s of unseen) if (typeof m[s] !== "number") m[s] = now;
+		for (const s of Object.keys(m)) if (!present.has(s)) delete m[s];
+		writeUsed(m);
+	}
 	return dropped;
 }
 
