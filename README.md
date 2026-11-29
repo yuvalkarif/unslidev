@@ -1,5 +1,8 @@
 # unslidev
 
+**Try it: https://yuvalkarif.github.io/unslidev/** (Chrome or Edge 137+; the
+first start takes a couple of minutes).
+
 An online [Slidev](https://github.com/slidevjs/slidev) editor where the real
 Slidev dev server runs in your browser tab, inside a Linux kernel compiled to
 WebAssembly ([unkernel](https://github.com/pithings/unkernel)).
@@ -71,6 +74,18 @@ pnpm dev             # http://localhost:5173
 
 `vite.config.ts` serves the page cross-origin isolated (COOP/COEP), so the
 kernel can use several worker CPUs. `/?mock` runs the UI with a fake guest.
+
+## Deploy (GitHub Pages)
+
+`.github/workflows/pages.yml` builds the app with `UNSLIDEV_BASE=/<repo>/`
+on every push to `main` and deploys it to Pages. Pages cannot send COOP/COEP
+headers, so `public/coi-sw.js`, a service worker registered at the app's base
+by `src/coi.ts`, adds them to the document and its workers' scripts (the
+first visit reloads once to go through it).
+
+The workflow does not build the Slidev image. After `pnpm image`, run
+`pnpm release-image` to upload it as a release, then commit the
+`image/release.txt` it writes.
 
 ## Tests
 

@@ -1,0 +1,53 @@
+# Deploy the editor to GitHub Pages. The Slidev image is not built here (it
+# takes a while and needs an emulated boot to warm): `pnpm release-image`
+# uploads a local build as a release, and image/release.txt names it.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Alpine image (unkernel release)
+        run: pnpm assets
+      - name: Slidev image (this repo's release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$(cat image/release.txt)" --dir public/images --pattern slidev.erofs --pattern manifest.json --clobber
+      - name: Build
+        env:
+          UNSLIDEV_BASE: /${{ github.event.repository.name }}/
+        run: pnpm build
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

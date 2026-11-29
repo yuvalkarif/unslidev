@@ -11,7 +11,8 @@
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",
     "image": "image/build.sh",
-    "assets": "node scripts/fetch-unkernel.mjs"
+    "assets": "node scripts/fetch-unkernel.mjs",
+    "release-image": "scripts/release-image.sh"
   },
   "dependencies": {
     "@codemirror/commands": "^6.8.0",
@@ -31,5 +32,6 @@
     "typescript": "^5.8.0",
     "vite": "^7.0.0",
     "vue-tsc": "^3.0.0"
-  }
+  },
+  "packageManager": "pnpm@12.8.1"
 }

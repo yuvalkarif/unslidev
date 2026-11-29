@@ -5,8 +5,8 @@
 // guest preview only: the editor and its build's files always come from the
 // network (and the HTTP cache).
 
-const SW_URL = "/vm-sw.js";
-const SCOPE = "/vm/";
+const SW_URL = `${import.meta.env.BASE_URL}vm-sw.js`;
+const SCOPE = `${import.meta.env.BASE_URL}vm/`;
 
 /** Service workers exist (secure contexts: https, localhost). */
 export const swSupported = (): boolean => typeof navigator !== "undefined" && "serviceWorker" in navigator && isSecureContext;

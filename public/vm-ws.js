@@ -35,7 +35,10 @@
 	const Native = window.WebSocket;
 	if (!vmId || !Native || !(docPort > 0) || typeof BroadcastChannel !== "function" || Native.__kwPreview) return;
 
-	const PREVIEW_RE = /^\/vm\/([A-Za-z0-9_-]{1,64})\/(\d{1,5})(\/.*)?$/;
+	/** The app's base path ("/" in dev, "/unslidev/" on GitHub Pages): this script is <base>vm-ws.js. */
+	const BASE = new URL(script.src).pathname.replace(/vm-ws\.js$/, "");
+	const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const PREVIEW_RE = new RegExp(`^${esc(BASE)}vm/([A-Za-z0-9_-]{1,64})/(\\d{1,5})(/.*)?$`);
 	/** The page must take the socket within this, else it fails (no page runs this kernel, or an old one). */
 	const ACCEPT_MS = 5000;
 	const LOCAL = new Set(["localhost", "127.0.0.1", "[::1]"]);

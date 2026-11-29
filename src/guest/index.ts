@@ -74,7 +74,7 @@ const mib = (n: number) => `${(n / 2 ** 20).toFixed(0)} MiB`;
 export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 	const port = opts.port ?? 3030;
 	let vmId = newVmId();
-	const base = () => `/vm/${vmId}/${port}/`;
+	const base = () => `${import.meta.env.BASE_URL}vm/${vmId}/${port}/`;
 	const statusCbs = new Set<(s: GuestStatus) => void>();
 	const logCbs = new Set<(t: string) => void>();
 	let status: GuestStatus = { phase: "idle", message: "Not started", elapsedMs: 0 };
@@ -290,8 +290,8 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		const consoleText = new TextDecoder();
 		const abs = (u: string) => new URL(u, location.href).href;
 		const busted = (u: string) => bust ? `${u}${u.includes("?") ? "&" : "?"}v=${bust}` : u;
-		const distroUrl = busted(abs(opts.distroUrl ?? "/images/alpine.erofs"));
-		const imageUrl = busted(abs(opts.imageUrl ?? "/images/slidev.erofs"));
+		const distroUrl = busted(abs(opts.distroUrl ?? `${import.meta.env.BASE_URL}images/alpine.erofs`));
+		const imageUrl = busted(abs(opts.imageUrl ?? `${import.meta.env.BASE_URL}images/slidev.erofs`));
 		const [distroDisk, imageDisk] = await probeDisks([distroUrl, imageUrl]);
 		const want = await expected(new URL("manifest.json", imageUrl).href, [distroDisk!, imageDisk!]);
 		const prefetch = opts.prefetchImage !== false && imageDisk!.size ? { prefetch: imageDisk!.size } : {};

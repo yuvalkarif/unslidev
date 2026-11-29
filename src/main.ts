@@ -1,5 +1,6 @@
 import { createApp } from "vue";
 import App from "./App.vue";
+import { ensureIsolated } from "./coi.ts";
 import "./ui/style.css";
 
-createApp(App).mount("#app");
+if (await ensureIsolated()) createApp(App).mount("#app");

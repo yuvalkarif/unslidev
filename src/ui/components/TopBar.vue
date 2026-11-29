@@ -4,6 +4,8 @@ import type { GuestStatus } from "../../guest/types.ts";
 import { formatElapsed, PHASE_LABEL } from "../phases.ts";
 import Icon from "./Icon.vue";
 
+const base = import.meta.env.BASE_URL;
+
 const props = defineProps<{
 	status: GuestStatus;
 	elapsedMs: number;
@@ -28,7 +30,7 @@ const title = computed(() => [props.status.message, props.status.error].filter(B
 <template>
 	<header class="topbar">
 		<div class="brand">
-			<img src="/favicon.svg" alt="" width="22" height="22" />
+			<img :src="`${base}favicon.svg`" alt="" width="22" height="22" />
 			<span class="wordmark"><span class="un">un</span>slidev</span>
 			<span v-if="mock" class="mock-tag" title="Running against the mock guest (?mock)">mock</span>
 		</div>
