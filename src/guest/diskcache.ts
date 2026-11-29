@@ -1,7 +1,9 @@
 // The disk images, kept in the Cache API under their SHA-256 (manifest.json),
 // so that later visits read them from disk and a deploy, which gives every
 // file on GitHub Pages a new ETag, changes nothing. public/coi-sw.js answers
-// <base>disk-cache/<sha256> from the cache, Range requests included. The
+// /unslidev-disk-cache/<sha256> from the cache, Range requests included. The
+// key is at the origin's root, not under the app's base, so that main and
+// its PR previews (/<repo>/pr/<n>/) share one copy of each image. The
 // page stores an image only after checking its SHA-256, so a cached image
 // needs no check in the guest.
 //
@@ -14,7 +16,7 @@ const DISKS = "unslidev-disks";
 /** The preview relay's cache (public/vm-sw.js). */
 const VM_CACHE = "unslidev-vm";
 
-const key = (sha256: string) => new URL(`${import.meta.env.BASE_URL}disk-cache/${sha256}`, location.href).href;
+const key = (sha256: string) => new URL(`/unslidev-disk-cache/${sha256}`, location.href).href;
 
 const hex = (b: ArrayBuffer) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
 

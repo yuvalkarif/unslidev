@@ -9,7 +9,8 @@
 //
 // 2. The disk images from the Cache API (src/guest/diskcache.ts). The page
 //    keeps each image it has checked against manifest.json's SHA-256 in the
-//    cache "unslidev-disks", under <base>disk-cache/<sha256>. A request for
+//    cache "unslidev-disks", under /unslidev-disk-cache/<sha256> (at the
+//    origin's root: main and its PR previews share it). A request for
 //    that URL from the page or its kernel worker (a blob worker, which this
 //    worker controls with its page) is answered from there, Range requests
 //    included, with the SHA-256 as its ETag. A deploy then changes neither
@@ -23,9 +24,8 @@
 // A plain script, not a module, and not part of the TypeScript build.
 "use strict";
 
-const BASE = new URL(self.registration.scope).pathname;
 const DISKS = "unslidev-disks";
-const DISK_PREFIX = `${BASE}disk-cache/`;
+const DISK_PREFIX = "/unslidev-disk-cache/";
 
 self.addEventListener("install", () => { self.skipWaiting(); });
 self.addEventListener("activate", (event) => { event.waitUntil(self.clients.claim()); });
