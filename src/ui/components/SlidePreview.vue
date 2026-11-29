@@ -162,7 +162,7 @@ defineExpose({ navigate: (no: number) => navigate(no), reload });
 	width: 100%;
 	height: 100%;
 	border: 0;
-	background: #121212;
+	background: var(--slide-bg);
 	display: block;
 }
 .loading {
@@ -175,17 +175,17 @@ defineExpose({ navigate: (no: number) => navigate(no), reload });
 	padding: 16px;
 	background: var(--bg-1);
 	color: var(--fg-muted);
-	font-size: 12.5px;
+	font-size: 13px;
 }
 .loading-text {
 	display: flex;
 	flex-direction: column;
-	gap: 2px;
-	max-width: 340px;
+	gap: 4px;
+	max-width: 344px;
 }
 .loading-text strong {
-	color: var(--fg);
-	font-weight: 600;
+	color: var(--fg-strong);
+	font-weight: 500;
 	font-size: 13px;
 }
 .spinner {
@@ -193,7 +193,7 @@ defineExpose({ navigate: (no: number) => navigate(no), reload });
 	width: 16px;
 	height: 16px;
 	border-radius: 50%;
-	border: 2px solid var(--accent-soft);
+	border: 1.5px solid var(--accent-soft);
 	border-top-color: var(--accent);
 	animation: spin 0.8s linear infinite;
 }

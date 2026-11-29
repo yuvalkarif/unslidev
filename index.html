@@ -4,10 +4,25 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#10141c" />
+    <meta name="theme-color" content="#141415" />
     <meta name="description" content="Edit Slidev decks in your browser, previewed by the real Slidev dev server running in a Linux VM compiled to WebAssembly." />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>unslidev</title>
+    <script>
+      // Apply the theme before first paint; src/ui/themes.ts takes over after.
+      (function () {
+        var v = null;
+        try {
+          v = localStorage.getItem("unslidev:theme");
+        } catch (e) {}
+        var light = v === "light" || (v !== "dark" && matchMedia("(prefers-color-scheme: light)").matches);
+        var s = light ? "light" : "dark";
+        document.documentElement.dataset.theme = s;
+        document.documentElement.style.colorScheme = s;
+        document.querySelector('meta[name="color-scheme"]').setAttribute("content", s);
+        document.querySelector('meta[name="theme-color"]').setAttribute("content", light ? "#fafafa" : "#141415");
+      })();
+    </script>
   </head>
   <body>
     <div id="app"></div>

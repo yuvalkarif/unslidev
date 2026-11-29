@@ -63,7 +63,7 @@ try {
 
 	// Outline click navigates the running deck.
 	await page.locator('[data-testid="outline"] .item[data-no="3"]').click();
-	await page.waitForFunction(() => document.querySelector('[data-testid="slide-counter"]')?.textContent?.startsWith("3 /"), null, { timeout: 60_000 });
+	await page.waitForFunction(() => document.querySelector('[data-testid="slide-counter"]')?.textContent?.startsWith("03 /"), null, { timeout: 60_000 });
 	const title3 = await page.locator('[data-testid="outline"] .item[data-no="3"] .title').innerText();
 	// Slidev keeps neighbouring slides in the DOM: check the deck's own state
 	// and that slide 3's page is the visible one.

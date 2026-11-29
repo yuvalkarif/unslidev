@@ -2,6 +2,8 @@ import { createAgent, registerTools } from "@ui-sdk/vue/agent";
 import { createApp } from "vue";
 import App from "./App.vue";
 import { ensureIsolated } from "./coi.ts";
+import "@fontsource-variable/inter";
+import "@fontsource-variable/jetbrains-mono";
 import "@ui-sdk/core/web.css";
 import "./ui/style.css";
 

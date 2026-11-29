@@ -2,10 +2,11 @@
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { basicSetup } from "codemirror";
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { slideStructure } from "../editor/decorations.ts";
 import { slidevMarkdown } from "../editor/slidevSyntax.ts";
-import { editorTheme } from "../editor/theme.ts";
+import { editorTheme, setEditorScheme } from "../editor/theme.ts";
+import { scheme } from "../themes.ts";
 
 const props = defineProps<{ initial: string }>();
 const emit = defineEmits<{
@@ -25,7 +26,7 @@ onMounted(() => {
 			basicSetup,
 			slidevMarkdown(),
 			slideStructure(),
-			editorTheme,
+			editorTheme(scheme.value === "dark"),
 			EditorView.lineWrapping,
 			EditorView.contentAttributes.of({ "aria-label": "slides.md", spellcheck: "false" }),
 			EditorView.updateListener.of((u) => {
@@ -40,6 +41,8 @@ onMounted(() => {
 		],
 	});
 });
+
+watch(scheme, (s) => view && setEditorScheme(view, s === "dark"));
 
 onBeforeUnmount(() => view?.destroy());
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Listbox, ListboxItem } from "@ui-sdk/vue/listbox";
 import { computed } from "vue";
-import type { SlideInfo } from "../slides.ts";
+import { slideNo, type SlideInfo } from "../slides.ts";
 
 const props = defineProps<{ slides: SlideInfo[]; current: number; editing: number }>();
 const emit = defineEmits<{ select: [slide: SlideInfo] }>();
@@ -32,14 +32,10 @@ function onValueChange(index: number | null) {
 				:class="{ active: s.no !== null && s.no === current, editing: s.no !== null && s.no === editing, hidden: s.no === null }"
 				:data-no="s.no ?? undefined"
 			>
-				<span class="no">{{ s.no ?? "–" }}</span>
-				<span class="body">
-					<span class="title">{{ s.title || "Untitled" }}</span>
-					<span class="meta">
-						{{ s.layout ?? (s.index === 0 ? "cover" : "default") }}<template v-if="s.no === null"> · hidden</template>
-					</span>
-				</span>
-				<span v-if="s.no !== null && s.no === editing" class="caret" aria-hidden="true" title="Cursor is in this slide" />
+				<span class="slide-no no">{{ slideNo(s.no) }}</span>
+				<span class="title">{{ s.title || "Untitled" }}</span>
+				<span class="meta">{{ s.no === null ? "hidden" : (s.layout ?? (s.index === 0 ? "cover" : "default")) }}</span>
+				<span class="caret" aria-hidden="true" title="Cursor is in this slide" />
 			</ListboxItem>
 		</Listbox>
 	</div>
@@ -59,80 +55,76 @@ function onValueChange(index: number | null) {
 	min-height: 0;
 	overflow-y: auto;
 	gap: 2px;
-	padding: 6px;
+	padding: 8px;
 	border: 0;
 	border-radius: 0;
 }
 .item {
-	gap: 10px;
-	align-items: flex-start;
+	position: relative;
+	gap: 8px;
+	align-items: center;
+	height: 32px;
 	min-height: 0;
-	padding: 7px 8px;
-	border-radius: 7px;
+	padding: 0 8px;
+	border-radius: 6px;
 	cursor: pointer;
 	color: var(--fg);
-	transition: background 0.1s;
+	transition:
+		background-color var(--fast) var(--ease),
+		color var(--fast) var(--ease);
 }
 .item:hover,
 .item[data-highlighted] {
 	background: var(--bg-3);
+	color: var(--fg-strong);
 }
 .item[data-selected] {
 	background: var(--bg-4);
 	color: var(--fg-strong);
-	box-shadow: inset 0 0 0 1px var(--border-strong);
+	box-shadow: inset 0 1px 0 var(--highlight);
+}
+.item[data-selected] .no {
+	color: var(--accent);
 }
 .item:focus-visible {
 	outline: 2px solid var(--accent);
 	outline-offset: -2px;
 }
-.item.hidden {
-	opacity: 0.6;
-}
-.no {
-	flex: none;
-	min-width: 22px;
-	height: 18px;
-	padding: 0 4px;
-	border-radius: 4px;
-	font: 600 10.5px/18px var(--font-mono);
-	text-align: center;
+.item.hidden .title {
 	color: var(--fg-muted);
-	background: var(--bg-0);
-	font-variant-numeric: tabular-nums;
-}
-.item[data-selected] .no {
-	color: var(--on-accent);
-	background: var(--accent);
-}
-.body {
-	display: flex;
-	flex-direction: column;
-	gap: 1px;
-	min-width: 0;
-	flex: 1;
 }
 .title {
-	font-size: 12.5px;
-	font-weight: 550;
-	line-height: 18px;
+	flex: 1;
+	min-width: 0;
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
+.item[data-selected] .title {
+	font-weight: 500;
+}
 .meta {
-	font: 10.5px/14px var(--font-mono);
+	flex: none;
+	max-width: 40%;
+	font: 400 12px/16px var(--font-mono);
 	color: var(--fg-muted);
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
+/* The editor's cursor is in this slide: a sliver of the cursor's colour at the row's edge. */
 .caret {
-	flex: none;
-	width: 6px;
-	height: 6px;
-	margin-top: 6px;
-	border-radius: 50%;
+	position: absolute;
+	inset-inline-start: 0;
+	top: 8px;
+	bottom: 8px;
+	width: 2px;
+	border-radius: 1px;
 	background: var(--accent);
+	opacity: 0;
+	transition: opacity var(--fast) var(--ease);
+}
+.item.editing .caret {
+	opacity: 1;
 }
 </style>

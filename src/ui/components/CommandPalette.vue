@@ -12,7 +12,7 @@ import {
 	CommandShortcut,
 } from "@ui-sdk/vue/command";
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from "@ui-sdk/vue/dialog";
-import type { SlideInfo } from "../slides.ts";
+import { slideNo, type SlideInfo } from "../slides.ts";
 import Icon, { type IconName } from "./Icon.vue";
 
 export interface PaletteAction {
@@ -47,11 +47,11 @@ function onAction(value: string) {
 			<DialogTitle class="sr-only">Command palette</DialogTitle>
 			<Command class="cmd" loop @action="onAction">
 				<div class="search">
-					<Icon name="search" :size="15" />
-					<CommandInput aria-label="Search commands and slides" placeholder="Search commands and slides…" />
+					<Icon name="search" />
+					<CommandInput aria-label="Search commands and slides" placeholder="Search commands and slides" />
 					<kbd>esc</kbd>
 				</div>
-				<CommandEmpty class="empty">No matching commands or slides.</CommandEmpty>
+				<CommandEmpty class="empty">No matching commands or slides</CommandEmpty>
 				<CommandList class="list">
 					<template v-for="(g, gi) in groups(actions)" :key="g">
 						<CommandSeparator v-if="gi > 0" />
@@ -66,7 +66,7 @@ function onAction(value: string) {
 								:disabled="a.disabled"
 								:shortcut="a.shortcut"
 							>
-								<CommandItemIcon><Icon :name="a.icon" :size="15" /></CommandItemIcon>
+								<CommandItemIcon><Icon :name="a.icon" /></CommandItemIcon>
 								<span class="label">{{ a.label }}</span>
 								<CommandShortcut v-if="a.shortcut" />
 							</CommandItem>
@@ -82,7 +82,7 @@ function onAction(value: string) {
 							:label="`${s.no ?? ''} ${s.title || 'Untitled'}`"
 							:keywords="[s.layout ?? '', 'slide', 'go']"
 						>
-							<CommandItemIcon><span class="slide-no">{{ s.no ?? "–" }}</span></CommandItemIcon>
+							<CommandItemIcon><span class="slide-no">{{ slideNo(s.no) }}</span></CommandItemIcon>
 							<span class="label">{{ s.title || "Untitled" }}</span>
 							<span class="hint">{{ s.no === current ? "current" : s.no === null ? "hidden" : (s.layout ?? "") }}</span>
 						</CommandItem>
@@ -115,42 +115,42 @@ function onAction(value: string) {
 .search {
 	display: flex;
 	align-items: center;
-	gap: 10px;
-	padding: 0 14px;
+	gap: 12px;
+	padding: 0 16px;
 	border-bottom: 1px solid var(--border-strong);
 	color: var(--fg-muted);
 }
 .search :deep([data-slot="command-input"]) {
 	flex: 1;
-	height: 50px;
+	height: 52px;
 	padding: 0;
 	border: 0;
-	font-size: 14.5px;
+	background: transparent;
+	font-size: 15px;
 	color: var(--fg-strong);
 }
 .search :deep([data-slot="command-input"]):focus-visible {
 	outline: none;
 }
 .empty[data-empty] {
-	padding: 28px 16px;
+	padding: 32px 16px;
 	text-align: center;
 	color: var(--fg-muted);
 }
 .list {
 	max-height: min(420px, 56vh);
-	padding: 6px;
+	padding: 4px;
 }
 .list :deep([data-slot="command-item"]) {
-	gap: 10px;
-	min-height: 34px;
-	padding: 0 10px;
-	border-radius: 7px;
-	color: var(--fg);
+	gap: 12px;
+	min-height: 36px;
+	padding: 0 8px;
+	border-radius: 12px;
+	color: var(--fg-strong);
 	cursor: pointer;
 }
 .list :deep([data-slot="command-item"][data-highlighted]) {
-	background: var(--bg-4);
-	color: var(--fg-strong);
+	background: var(--bg-3);
 }
 .list :deep([data-slot="command-item-icon"]) {
 	display: flex;
@@ -163,25 +163,19 @@ function onAction(value: string) {
 	white-space: nowrap;
 	text-overflow: ellipsis;
 }
-.slide-no {
-	min-width: 22px;
-	height: 18px;
-	padding: 0 4px;
-	border-radius: 4px;
-	font: 600 10.5px/18px var(--font-mono);
-	text-align: center;
-	background: var(--bg-0);
+.list :deep([data-slot="command-item-icon"]) .slide-no {
+	min-width: 16px;
 }
 .hint {
-	font: 11px var(--font-mono);
+	font: 400 12px var(--font-mono);
 	color: var(--fg-muted);
 }
 .foot {
 	display: flex;
 	gap: 16px;
-	padding: 8px 14px;
+	padding: 8px 16px;
 	border-top: 1px solid var(--border);
-	font-size: 11.5px;
+	font-size: 12px;
 	color: var(--fg-muted);
 }
 .foot span {

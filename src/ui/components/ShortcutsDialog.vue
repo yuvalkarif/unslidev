@@ -22,7 +22,7 @@ const fmt = (keys: string) => (mounted.value ? formatShortcut(keys) : keys);
 					<DialogTitle>Keyboard shortcuts</DialogTitle>
 					<DialogDescription class="desc">Everything in the editor is reachable from the keyboard.</DialogDescription>
 				</div>
-				<DialogClose class="btn icon muted" aria-label="Close shortcuts"><Icon name="x" :size="15" /></DialogClose>
+				<DialogClose class="btn icon muted" aria-label="Close shortcuts"><Icon name="x" /></DialogClose>
 			</header>
 			<div class="cols">
 				<section v-for="g in groups" :key="g.title">
@@ -42,7 +42,7 @@ const fmt = (keys: string) => (mounted.value ? formatShortcut(keys) : keys);
 <style scoped>
 .shortcuts {
 	width: min(640px, calc(100% - 32px));
-	gap: 18px;
+	gap: 24px;
 }
 .head {
 	display: flex;
@@ -52,19 +52,18 @@ const fmt = (keys: string) => (mounted.value ? formatShortcut(keys) : keys);
 }
 .desc {
 	margin: 4px 0 0;
-	color: var(--fg-muted);
+	color: var(--fg);
 }
 .cols {
 	display: grid;
 	grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-	gap: 18px 28px;
+	gap: 24px 32px;
 }
 h3 {
-	margin: 0 0 6px;
-	font-size: 10.5px;
-	font-weight: 600;
-	letter-spacing: 0.06em;
-	text-transform: uppercase;
+	margin: 0 0 4px;
+	font-size: 12px;
+	line-height: 16px;
+	font-weight: 500;
 	color: var(--fg-muted);
 }
 dl {
@@ -75,11 +74,11 @@ dl {
 	align-items: center;
 	justify-content: space-between;
 	gap: 12px;
-	padding: 6px 0;
+	padding: 8px 0;
 	border-bottom: 1px solid var(--border);
 }
 dt {
-	color: var(--fg);
+	color: var(--fg-strong);
 }
 dd {
 	margin: 0;
