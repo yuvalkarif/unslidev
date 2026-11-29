@@ -19,6 +19,7 @@ import SlidePreview, { type ClickState } from "./ui/components/SlidePreview.vue"
 import SlideProperties from "./ui/components/SlideProperties.vue";
 import StatusBar from "./ui/components/StatusBar.vue";
 import TopBar from "./ui/components/TopBar.vue";
+import { useDeckLayouts } from "./ui/composables/useDeckLayouts.ts";
 import { useGuestSession, type SyncState } from "./ui/composables/useGuestSession.ts";
 import { SLIDE_SHORTCUTS, useSlideActions } from "./ui/composables/useSlideActions.ts";
 import { useToast } from "./ui/composables/useToast.ts";
@@ -132,18 +133,16 @@ const slideActions = useSlideActions({ slides, editor, activeIndex: editingIndex
 const { propertiesOpen, propertiesIndex, deckOpen } = slideActions;
 watch(editingIndex, (i) => (propertiesIndex.value = i));
 
-const deckLayouts = ref<string[]>([]);
+const { layouts: deckLayouts, poke: pokeLayouts, stale: staleLayouts, refresh: refreshLayouts } = useDeckLayouts(() => preview.value?.layouts() ?? Promise.resolve([]));
 const layoutChoices = computed(() => [...new Set([...BUILTIN_LAYOUTS, ...deckLayouts.value])]);
 const themeLayouts = computed(() => deckLayouts.value.filter((l) => !(BUILTIN_LAYOUTS as readonly string[]).includes(l)));
-let layoutsAsked = false;
 function onClicks(state: ClickState) {
 	clickState.value = state;
-	if (!layoutsAsked) {
-		layoutsAsked = true;
-		void preview.value?.layouts().then((l) => (deckLayouts.value = l));
-	}
+	pokeLayouts();
 }
-watch(ready, () => (layoutsAsked = false));
+// A reconnected or restarted dev server, or a new theme, can bring other layouts: fetch them once the preview is back.
+watch(ready, staleLayouts);
+watch(() => headmatter.value.theme, staleLayouts);
 // The preview's resolved scheme is stale until Slidev reloads the edited headmatter: use the headmatter's until then.
 let schemeTimer: ReturnType<typeof setTimeout> | undefined;
 watch(
@@ -477,7 +476,7 @@ onMounted(() => {
 						</header>
 						<div class="stage-wrap" :class="{ booting: !ready }">
 							<div class="stage">
-								<SlidePreview ref="preview" :guest="session.guest.value" :ready="ready" @slide="(no) => (currentNo = no)" @clicks="onClicks" />
+								<SlidePreview ref="preview" :guest="session.guest.value" :ready="ready" @slide="(no) => (currentNo = no)" @clicks="onClicks" @load="refreshLayouts" />
 								<BootPanel
 									v-if="!ready"
 									:status="status"
@@ -521,7 +520,7 @@ onMounted(() => {
 			@update:console-open="setConsole"
 			@palette="paletteOpen = true"
 			@shortcuts="shortcutsOpen = true"
-			@properties="slideActions.openProperties()"
+			@properties="slideActions.openProperties(currentSlide?.index)"
 		/>
 
 		<CommandPalette

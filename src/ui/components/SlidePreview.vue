@@ -15,7 +15,7 @@ import type { SlidevGuest } from "../../guest/types.ts";
 import { layoutNamesFromModule, layoutsModuleUrl } from "../layouts.ts";
 
 const props = defineProps<{ guest: SlidevGuest | null; ready: boolean }>();
-const emit = defineEmits<{ slide: [no: number]; clicks: [state: ClickState] }>();
+const emit = defineEmits<{ slide: [no: number]; clicks: [state: ClickState]; load: [] }>();
 
 export interface ClickState {
 	clicks: number;
@@ -122,6 +122,7 @@ function onLoad() {
 	if (graceTimer) clearTimeout(graceTimer);
 	graceTimer = setTimeout(() => (graceOver.value = !live.value && !slidevNav()), MOUNT_GRACE_MS);
 	if (pending) navigate(pending.no, true);
+	emit("load");
 }
 
 /** Slidev's resolved colour scheme, from the dev build's `window.__slidev__.configs`. */

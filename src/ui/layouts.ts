@@ -129,3 +129,26 @@ export function forcedColorSchema(headmatter: Record<string, unknown>, reported?
 	const config = headmatter.config && typeof headmatter.config === "object" ? (headmatter.config as Record<string, unknown>) : {};
 	return pick(headmatter.colorSchema ?? config.colorSchema);
 }
+
+const configOf = (headmatter: Record<string, unknown>) =>
+	headmatter.config && typeof headmatter.config === "object" ? (headmatter.config as Record<string, unknown>) : {};
+
+/**
+ * The deck's colorSchema setting as Slidev resolves it: a top-level
+ * `colorSchema` over `config.colorSchema`, and anything but light or dark is auto.
+ */
+export function deckColorSchema(headmatter: Record<string, unknown>): "auto" | "light" | "dark" {
+	const v = "colorSchema" in headmatter ? headmatter.colorSchema : configOf(headmatter).colorSchema;
+	return v === "light" || v === "dark" ? v : "auto";
+}
+
+/**
+ * The top-level `colorSchema` to write for a choice. Auto removes the key,
+ * unless `config.colorSchema` forces a scheme that would then take over:
+ * then it's written as `auto`.
+ */
+export function colorSchemaValue(headmatter: Record<string, unknown>, choice: string): string | null {
+	if (choice !== "auto") return choice;
+	const nested = configOf(headmatter).colorSchema;
+	return nested === "light" || nested === "dark" ? "auto" : null;
+}

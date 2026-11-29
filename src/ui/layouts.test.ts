@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FALLBACK_THEMES, forcedColorSchema, layoutNamesFromModule, loadThemes } from "./layouts.ts";
+import { colorSchemaValue, deckColorSchema, FALLBACK_THEMES, forcedColorSchema, layoutNamesFromModule, loadThemes } from "./layouts.ts";
 
 describe("layoutNamesFromModule", () => {
 	it("reads names from the module Slidev 53.1.0 generates, invalid identifiers included", () => {
@@ -42,5 +42,23 @@ describe("loadThemes", () => {
 		vi.stubGlobal("location", { href: "http://localhost/" });
 		vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ themes: ["@slidev/theme-seriph", "apple-basic", "default"] })));
 		expect(await loadThemes()).toEqual(["default", "seriph", "apple-basic"]);
+	});
+});
+
+describe("deckColorSchema", () => {
+	it("reads config.colorSchema when the top level doesn't set one", () => {
+		expect(deckColorSchema({ config: { colorSchema: "dark" } })).toBe("dark");
+		expect(deckColorSchema({ colorSchema: "light", config: { colorSchema: "dark" } })).toBe("light");
+		expect(deckColorSchema({ colorSchema: "auto", config: { colorSchema: "dark" } })).toBe("auto");
+		expect(deckColorSchema({})).toBe("auto");
+	});
+});
+
+describe("colorSchemaValue", () => {
+	it("writes auto explicitly when removing the key would expose a forced config.colorSchema", () => {
+		expect(colorSchemaValue({ colorSchema: "light", config: { colorSchema: "dark" } }, "auto")).toBe("auto");
+		expect(colorSchemaValue({ colorSchema: "light" }, "auto")).toBeNull();
+		expect(colorSchemaValue({ config: { colorSchema: "auto" } }, "auto")).toBeNull();
+		expect(colorSchemaValue({}, "dark")).toBe("dark");
 	});
 });

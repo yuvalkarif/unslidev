@@ -480,6 +480,16 @@ describe("deck defaults on the first slide", () => {
 		expect(() => deleteSlide(text, 0)).toThrow(/transition/);
 	});
 
+	it("refuses when the slide's key would override a deck setting made under config:", () => {
+		const nested = md("---", "config:", "  transition: fade", "---", "# One", "", "---", "transition: slide-left", "---", "", "# Two", "");
+		expect(() => moveSlide(nested, 1, 0)).toThrow(/config\.transition: fade.*transition: slide-left/);
+		const fonts = md("---", "config:", "  fonts:", "    sans: Inter", "---", "# One", "", "---", "fonts:", "  sans: Roboto", "---", "", "# Two", "");
+		expect(() => moveSlide(fonts, 1, 0)).toThrow(/fonts/);
+		// A setting the deck doesn't make yet is still the slide's to bring.
+		const other = md("---", "config:", "  transition: fade", "---", "# One", "", "---", "fonts:", "  sans: Roboto", "---", "", "# Two", "");
+		expect(parseSlides(moveSlide(other, 1, 0).text)[0].frontmatter).toEqual({ config: { transition: "fade" }, fonts: { sans: "Roboto" } });
+	});
+
 	it("allows the move when both values agree", () => {
 		const same = text.replace("slide-left", "fade");
 		const r = moveSlide(same, 1, 0);
@@ -554,5 +564,30 @@ describe("block frontmatter on the new first slide", () => {
 		expect(parseSlides(text)[0].frontmatter).toEqual({ theme: "seriph" });
 		expect(() => moveSlide(text, 0, 1)).toThrow(/yaml/);
 		expect(titles(insertSlide(text, 1).text)).toEqual(["One", "Two", "New slide"]);
+	});
+});
+
+describe("an emptied --- block above a ```yaml example", () => {
+	const example = ["```yaml", "layout: center", "```"];
+
+	it("is kept when its last key is removed, so the example stays code", () => {
+		const text = md("# One", "", "---", "class: big", "---", ...example, "", "---", "", "# Three", "");
+		const r = setFrontmatter(text, 1, "class", null);
+		expect(r.text).toBe(md("# One", "", "---", "---", ...example, "", "---", "", "# Three", ""));
+		expect(parseSlides(r.text).map((s) => s.frontmatter)).toEqual([{}, {}, {}]);
+		const head = md("---", "theme: seriph", "---", ...example, "");
+		expect(setHeadmatter(head, "theme", null).text).toBe(md("---", "---", ...example, ""));
+	});
+
+	it("is kept when the first slide moves down and leaves its deck settings behind", () => {
+		const text = md("---", "theme: seriph", "---", ...example, "", "---", "", "# Two", "");
+		const r = moveSlide(text, 0, 1);
+		expect(r.text).toBe(md("---", "theme: seriph", "---", "", "# Two", "", "---", "---", ...example, ""));
+		expect(parseSlides(r.text).map((s) => s.frontmatter)).toEqual([{ theme: "seriph" }, {}]);
+	});
+
+	it("is still removed when no ```yaml block follows it", () => {
+		const text = md("# One", "", "---", "class: big", "---", "", "# Two", "");
+		expect(setFrontmatter(text, 1, "class", null).text).toBe(md("# One", "", "---", "", "# Two", ""));
 	});
 });

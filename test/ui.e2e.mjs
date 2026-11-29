@@ -662,6 +662,24 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 		await closeProperties();
 	});
 
+	await check("the status bar opens Properties for the slide the preview shows, not the editor's", async () => {
+		await open("# A\n\n---\nlayout: center\n---\n\n# B\n\n---\nlayout: end\n---\n\n# C\n");
+		await page.waitForFunction(() => document.querySelector('[data-testid="status-phase"]')?.textContent === "Ready", null, { timeout: 15000 });
+		await row(0).click();
+		await page.waitForTimeout(400);
+		const next = page.getByRole("button", { name: "Next slide", exact: true });
+		await next.click();
+		await next.click();
+		await page.waitForFunction(() => document.querySelector('[data-testid="slide-counter"]')?.textContent?.startsWith("03 /"), null, { timeout: 3000 });
+		const label = await page.getByTestId("status-layout").innerText();
+		assert(label.includes("end"), `status label: ${label}`);
+		await page.getByTestId("status-layout").click();
+		await page.getByTestId("slide-properties").waitFor();
+		const layout = await page.getByTestId("prop-layout").inputValue();
+		assert(layout === "end", `Properties should show slide 3 (layout end): ${JSON.stringify(layout)}`);
+		await closeProperties();
+	});
+
 	await check("Add refuses while the headmatter has no closing ---, and leaves the text alone", async () => {
 		const deck = "---\ntitle: Deck\n# One\n";
 		await open(deck);
@@ -721,6 +739,25 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 		}));
 		assert(state.disabled, "dark toggle should be disabled");
 		assert(state.title?.includes("dark"), `toggle title: ${state.title}`);
+	});
+	await check("deck settings read config.colorSchema and keep it from coming back", async () => {
+		await open("---\ncolorSchema: light\nconfig:\n  colorSchema: dark\n---\n\n# A\n");
+		await page.getByTestId("deck-settings-button").click();
+		await page.getByTestId("deck-settings").waitFor();
+		const scheme = page.getByTestId("deck-color");
+		assert((await scheme.innerText()).includes("Always light"), `scheme shown: ${await scheme.innerText()}`);
+		await scheme.click();
+		await page.getByRole("option", { name: "Follow the viewer" }).click();
+		await page.getByTestId("deck-save").click();
+		await page.getByTestId("deck-settings").waitFor({ state: "detached" });
+		const doc = await saved();
+		assert(doc.startsWith("---\ncolorSchema: auto\nconfig:\n  colorSchema: dark\n---"), `headmatter: ${JSON.stringify(doc)}`);
+		await open("---\nconfig:\n  colorSchema: dark\n---\n\n# A\n");
+		await page.getByTestId("deck-settings-button").click();
+		await page.getByTestId("deck-settings").waitFor();
+		assert((await scheme.innerText()).includes("Always dark"), `nested scheme shown: ${await scheme.innerText()}`);
+		await page.keyboard.press("Escape");
+		await page.getByTestId("deck-settings").waitFor({ state: "detached" });
 	});
 	await context.close();
 }

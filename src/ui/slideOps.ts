@@ -274,6 +274,23 @@ function splitYaml(lines: string[]): { deck: string[]; own: string[] } {
 	return { deck: part(true), own: part(false) };
 }
 
+const asMap = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+
+/** Settings whose maps Slidev merges key by key across `config:` and the top level. */
+const MERGED_KEYS = ["fonts", "drawings", "htmlAttrs", "themeConfig"];
+
+/**
+ * The deck settings a headmatter sets, resolved as Slidev 53.1.0 does
+ * (resolveConfig in @slidev/parser): `{ ...headmatter.config, ...headmatter }`,
+ * with fonts, drawings, htmlAttrs and themeConfig merged key by key.
+ */
+function effectiveConfig(h: Record<string, unknown>): Record<string, unknown> {
+	const config = asMap(h.config);
+	const out: Record<string, unknown> = { ...config, ...h };
+	for (const k of MERGED_KEYS) if (k in config || k in h) out[k] = { ...asMap(config[k]), ...asMap(h[k]) };
+	return out;
+}
+
 const show = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
 
 /**
@@ -299,6 +316,17 @@ function mergeYaml(deck: string[], own: string[]): string[] {
 			);
 		}
 		kept.push(p);
+	}
+	// A key the slide brings can still change a deck setting the deck only sets under `config:`.
+	const before = effectiveConfig(dj);
+	const after = effectiveConfig({ ...dj, ...oj });
+	for (const k of DECK_KEYS) {
+		if (k === "config" || !(k in before) || JSON.stringify(before[k]) === JSON.stringify(after[k])) continue;
+		const ownValue = k in oj ? oj[k] : (asMap(oj.config)[k] ?? after[k]);
+		throw new Error(
+			`The deck sets ${k in dj ? "" : "config."}${k}: ${show(k in dj ? dj[k] : asMap(dj.config)[k])} and the slide that would become first sets ${k in oj ? "" : "config."}${k}: ${show(ownValue)}. ` +
+				"Both live in the first slide's headmatter, so one would be lost. Change or remove one of them first.",
+		);
 	}
 	const da = refsOf(itemsOf(d)).anchors;
 	const or = refsOf(kept);
@@ -367,6 +395,15 @@ const RE_FENCE_CLOSE = /^\s*```\s*$/;
 const FENCED_HEAD =
 	"The deck's headmatter is a ```yaml block on the first slide, which Slidev only reads there. Move it into a --- block first.";
 
+/**
+ * An emptied "---" block is normally dropped, but then Slidev would read a
+ * ```yaml block opening the slide's body as its frontmatter. Keep the block,
+ * empty, when that would happen.
+ */
+function keepEmptyBlock(content: string[]): [] | null {
+	return yamlFence(content) ? [] : null;
+}
+
 /** Put the deck settings on whichever slide is first now, and tidy the slides that moved. */
 function joinHead(doc: Doc, split: Split, blocks: Block[]): Doc {
 	const before = doc.blocks;
@@ -376,7 +413,7 @@ function joinHead(doc: Doc, split: Split, blocks: Block[]): Doc {
 		if (!head.fm && yamlFence(head.content)) throw new Error(FENCED_HEAD);
 		const { deck, own } = split.parts();
 		if (blocks.includes(head) && head.fm) {
-			head.fm = own.length ? own : null;
+			head.fm = own.length ? own : keepEmptyBlock(head.content);
 			head.sep = "---";
 			head.close = "---";
 			head.lead = undefined;
@@ -392,6 +429,10 @@ function joinHead(doc: Doc, split: Split, blocks: Block[]): Doc {
 		const fm = mergeYaml(deck, first.fm ?? []);
 		if (fm.length) {
 			first.fm = fm;
+			first.sep = "---";
+			first.close ??= "---";
+		} else if (first.fm && keepEmptyBlock(first.content)) {
+			first.fm = [];
 			first.sep = "---";
 			first.close ??= "---";
 		} else {
@@ -610,6 +651,10 @@ export function setFrontmatterMany(text: string, index: number, values: FmPatch)
 			if (!b.fm) b.close = "---";
 			b.fm = fm;
 			if (b.sep === null || b.sep.trimEnd() !== "---") b.sep = "---";
+		} else if (b.fm && keepEmptyBlock(b.content)) {
+			b.fm = [];
+			b.sep = "---";
+			b.close ??= "---";
 		} else if (b.fm) {
 			b.fm = null;
 			b.close = null;

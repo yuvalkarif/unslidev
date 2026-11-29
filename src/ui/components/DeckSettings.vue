@@ -9,7 +9,7 @@ import { NumberInput, NumberInputControl, NumberInputDecrement, NumberInputGroup
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@ui-sdk/vue/select";
 import { Switch, SwitchThumb } from "@ui-sdk/vue/switch";
 import { onMounted, reactive, ref, watch } from "vue";
-import { FALLBACK_THEMES, loadThemes, TRANSITIONS } from "../layouts.ts";
+import { colorSchemaValue, deckColorSchema, FALLBACK_THEMES, loadThemes, TRANSITIONS } from "../layouts.ts";
 import { getFrontmatter, type FmPatch } from "../slideOps.ts";
 import Icon from "./Icon.vue";
 
@@ -89,7 +89,7 @@ function load() {
 		serif: font("serif"),
 		mono: font("mono"),
 		aspectRatio: s(fm.aspectRatio),
-		colorSchema: s(fm.colorSchema) || "auto",
+		colorSchema: deckColorSchema(fm),
 		transition: s(fm.transition),
 		drawingsEnabled: drawings.enabled !== false,
 		drawingsPersist: !!drawings.persist,
@@ -111,7 +111,7 @@ function changed<K extends keyof Form>(k: K) {
 function save() {
 	const out: FmPatch = {};
 	for (const k of ["theme", "title", "aspectRatio", "transition"] as const) if (changed(k)) out[k] = form[k].trim() || null;
-	if (changed("colorSchema")) out.colorSchema = form.colorSchema === "auto" ? null : form.colorSchema;
+	if (changed("colorSchema")) out.colorSchema = colorSchemaValue(getFrontmatter(props.doc, 0), form.colorSchema);
 	if (changed("record")) out.record = form.record === "dev" ? null : form.record === "true" ? true : form.record === "false" ? false : form.record;
 	if (changed("lineNumbers")) out.lineNumbers = form.lineNumbers || null;
 	if (changed("mdc")) out.mdc = form.mdc || null;
