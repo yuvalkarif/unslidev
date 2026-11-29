@@ -184,6 +184,12 @@ importers:
       '@codemirror/view':
         specifier: ^6.36.0
         version: 6.43.15
+      '@ui-sdk/core':
+        specifier: 0.1.0-beta.5
+        version: 0.1.0-beta.5
+      '@ui-sdk/vue':
+        specifier: 0.1.0-beta.5
+        version: 0.1.0-beta.5(@ui-sdk/core@0.1.0-beta.5)(vue@3.5.45(typescript@5.9.3))
       codemirror:
         specifier: ^6.0.1
         version: 6.0.2
@@ -606,6 +612,25 @@ packages:
   '@types/node@24.19.2':
     resolution: {integrity: sha512-93d49wCWJkCyN87MxLpNN6KXPCwFw7bVUg79mGUV1OS40JGWwVCr8n61DXCSqz7CV6/VfPkb7xec7uP2M+QHWQ==}
 
+  '@ui-sdk/core@0.1.0-beta.5':
+    resolution: {integrity: sha512-dmunrxWrZ+vwldKJ6THQNYyyfbLFY6K82hBvIZSnuGwpEQmXKmM0iuANgGXtaqw8unSB2p9E5s3y7zfE9rgP6Q==}
+
+  '@ui-sdk/vue@0.1.0-beta.5':
+    resolution: {integrity: sha512-nt7DzUYByRAKABHEWWFzRQbkTDofE7yndq2QaSiMC1itTmmoucpVYZrDZqCpqRCHy4L6TTG+S83XUEk7nA463Q==}
+    peerDependencies:
+      '@nuxt/kit': ^4.0.0 || ^5.0.0-0
+      '@nuxt/schema': ^4.0.0 || ^5.0.0-0
+      '@ui-sdk/core': ^0.1.0-beta.5
+      nuxt: ^4.0.0 || ^5.0.0-0
+      vue: '>=3.5'
+    peerDependenciesMeta:
+      '@nuxt/kit':
+        optional: true
+      '@nuxt/schema':
+        optional: true
+      nuxt:
+        optional: true
+
   '@vitejs/plugin-vue@6.0.11':
     resolution: {integrity: sha512-m48lskIUJGlB6qUiYhDMI8nd2ngeidz2U4nKTjqI13cFMu5rH8JeEILPkDtK9Fk/TjBA2pkj8AlbenqDaKu+ww==}
     engines: {node: ^20.19.0 || >=22.12.0}
@@ -763,7 +788,7 @@ packages:
     resolution: {integrity: sha512-WRNW+sJgj5OBN4/0JpHFqtqzhpbnV0GuB+OozA9gCL7a993SmU+1JBZCzLNxYsbMfIeDL+lTsphD5jN5N+n0zg==}
 
   unkernel@https://github.com/pithings/unkernel/releases/download/v0.2.0-261126-fd204d3/unkernel.tgz:
-    resolution: {integrity: sha512-JVxmDfwEU1O05/mVFd/IB0CwFCoB+EP4yfYw7kvToEJ25CGjkOxqKqP6d2XydgXuYFuBhloBNw0m64usAEdYBg==, tarball: https://github.com/pithings/unkernel/releases/download/v0.2.0-261126-fd204d3/unkernel.tgz}
+    resolution: {integrity: sha512-JVxmDfwEU1O05/mVFd/IB0CwFCoB+EP4yfYw7kvToEJ25CGjkOxqKqP6d2XydgXuYFuBhloBNw0m64usAEdYBg==}
     version: 0.2.0-261126-fd204d3
     engines: {node: '>=24'}
     hasBin: true
@@ -1152,6 +1177,13 @@ snapshots:
   '@types/node@24.19.2':
     dependencies:
       undici-types: 7.24.6
+
+  '@ui-sdk/core@0.1.0-beta.5': {}
+
+  '@ui-sdk/vue@0.1.0-beta.5(@ui-sdk/core@0.1.0-beta.5)(vue@3.5.45(typescript@5.9.3))':
+    dependencies:
+      '@ui-sdk/core': 0.1.0-beta.5
+      vue: 3.5.45(typescript@5.9.3)
 
   '@vitejs/plugin-vue@6.0.11(vite@7.3.8(@types/node@24.19.2))(vue@3.5.45(typescript@5.9.3))':
     dependencies:

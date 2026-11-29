@@ -1,21 +1,29 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { confirm } from "@ui-sdk/vue/alert-dialog";
+import { OverlayHost } from "@ui-sdk/vue/overlays";
+import { createResizableController, Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/vue/resizable";
+import { useShortcut } from "@ui-sdk/vue/shortcuts";
+import { Toast, ToastClose, ToastDescription, ToastRegion, ToastTitle } from "@ui-sdk/vue/toast";
+import { computed, onMounted, ref, watch } from "vue";
 import BootPanel from "./ui/components/BootPanel.vue";
 import CodeEditor from "./ui/components/CodeEditor.vue";
+import CommandPalette, { type PaletteAction } from "./ui/components/CommandPalette.vue";
 import GuestConsole from "./ui/components/GuestConsole.vue";
 import Icon from "./ui/components/Icon.vue";
+import IconButton from "./ui/components/IconButton.vue";
+import ShortcutsDialog from "./ui/components/ShortcutsDialog.vue";
 import SlideOutline from "./ui/components/SlideOutline.vue";
 import SlidePreview from "./ui/components/SlidePreview.vue";
+import StatusBar from "./ui/components/StatusBar.vue";
 import TopBar from "./ui/components/TopBar.vue";
 import { useGuestSession, type SyncState } from "./ui/composables/useGuestSession.ts";
-import { useSplit } from "./ui/composables/useSplit.ts";
 import { useToast } from "./ui/composables/useToast.ts";
+import { PHASE_LABEL } from "./ui/phases.ts";
 import sample from "./ui/sample.md?raw";
 import { parseSlides, slideAtLine, type SlideInfo } from "./ui/slides.ts";
 
 const mock = new URLSearchParams(location.search).has("mock");
 const STORE_KEY = "unslidev:slides.md";
-const CONSOLE_KEY = "unslidev:console-open";
 
 function load(key: string): string | null {
 	try {
@@ -40,23 +48,41 @@ const total = computed(() => numbered.value.length);
 
 const session = useGuestSession({ mock });
 const { status, ready, busy, elapsedMs, sync } = session;
-const { toast, show: showToast } = useToast();
+const { show: showToast } = useToast();
 
 const editor = ref<InstanceType<typeof CodeEditor>>();
 const preview = ref<InstanceType<typeof SlidePreview>>();
-const main = ref<HTMLElement>();
-const { ratio, dragging, startDrag } = useSplit(main, { key: "unslidev:split", initial: 0.44, min: 0.22, max: 0.75 });
 
-const currentNo = ref(1); // what the preview shows
-const editingNo = ref(1); // slide under the editor cursor
-const consoleOpen = ref(load(CONSOLE_KEY) === "1");
-watch(consoleOpen, (o) => store(CONSOLE_KEY, o ? "1" : "0"));
+const currentNo = ref(1);
+const editingNo = ref(1);
+const cursor = ref({ line: 1, col: 1 });
 
 const currentSlide = computed(() => numbered.value.find((s) => s.no === currentNo.value));
 const deckTitle = computed(() => slides.value[0]?.frontmatter.title || slides.value[0]?.title || "slides");
 watch(deckTitle, (t) => (document.title = `${t} · unslidev`), { immediate: true });
 
-// --- editor -> guest ------------------------------------------------------
+const vertical = createResizableController();
+const horizontal = createResizableController();
+const consoleOpen = ref(false);
+const outlineOpen = ref(true);
+const paletteOpen = ref(false);
+const shortcutsOpen = ref(false);
+
+function syncPanels() {
+	consoleOpen.value = !vertical.isCollapsed("console");
+	outlineOpen.value = !horizontal.isCollapsed("outline");
+}
+function setConsole(open: boolean) {
+	if (open) vertical.expand("console");
+	else vertical.collapse("console");
+	consoleOpen.value = open;
+}
+function setOutline(open: boolean) {
+	if (open) horizontal.expand("outline");
+	else horizontal.collapse("outline");
+	outlineOpen.value = open;
+}
+
 function onChange(text: string) {
 	doc.value = text;
 	store(STORE_KEY, text);
@@ -75,23 +101,16 @@ function onCursorLine(line: number) {
 	}, 220);
 }
 
-// --- navigation -------------------------------------------------------------
 function goTo(no: number) {
 	const n = Math.max(1, Math.min(no, total.value || 1));
 	currentNo.value = n;
 	preview.value?.navigate(n);
 }
-const saveKey = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘S" : "Ctrl+S";
-const coarse = matchMedia("(pointer: coarse)").matches;
-function selectSlide(s: SlideInfo) {
+function revealSlide(s: SlideInfo, focus: boolean) {
 	if (s.no !== null) goTo(s.no);
-	editor.value?.revealLine(s.bodyLine < s.endLine ? s.bodyLine : s.startLine, !coarse);
-}
-function onPreviewSlide(no: number) {
-	currentNo.value = no;
+	editor.value?.revealLine(s.bodyLine < s.endLine ? s.bodyLine : s.startLine, focus);
 }
 
-// --- actions ------------------------------------------------------------------
 function openGuest(path: string) {
 	const g = session.guest.value;
 	if (g && ready.value) window.open(g.previewUrl(path), "_blank");
@@ -104,26 +123,148 @@ function download() {
 	a.remove();
 	setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-function reset() {
-	if (doc.value === sample) return showToast("Already showing the sample deck");
+async function copyMarkdown() {
+	try {
+		await navigator.clipboard.writeText(doc.value);
+		showToast("Copied slides.md to the clipboard", { type: "success" });
+	} catch {
+		showToast("Couldn't copy to the clipboard", { type: "error" });
+	}
+}
+async function reset() {
+	if (doc.value === sample) return showToast("Already showing the sample deck", { type: "info" });
+	const yes = await confirm({
+		title: "Reset to the sample deck?",
+		description: "This replaces everything in slides.md. You can undo it in the editor with Ctrl+Z.",
+		confirmLabel: "Reset deck",
+	});
+	if (!yes) return;
 	editor.value?.replaceAll(sample);
-	showToast("Reset to the sample deck. Undo with Ctrl+Z", 4000);
+	showToast("Reset to the sample deck", { description: "Undo with Ctrl+Z in the editor.", type: "info" });
 	goTo(1);
 }
 async function save() {
 	store(STORE_KEY, doc.value);
 	await session.flush();
-	showToast(ready.value ? "Saved and synced to the VM" : "Saved. Syncs when the VM is ready");
+	showToast(ready.value ? "Saved and synced to the VM" : "Saved locally", {
+		description: ready.value ? undefined : "It syncs as soon as the VM is up.",
+		type: "success",
+	});
 }
-function onKey(e: KeyboardEvent) {
-	if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "s") {
-		e.preventDefault();
-		void save();
+
+function run(action: string) {
+	switch (action) {
+		case "present":
+			return openGuest("/");
+		case "presenter":
+			return openGuest(`/presenter/${currentNo.value}`);
+		case "overview":
+			return openGuest("/overview");
+		case "open-slide":
+			return openGuest(`/${currentNo.value}`);
+		case "save":
+			return void save();
+		case "download":
+			return download();
+		case "copy":
+			return void copyMarkdown();
+		case "reset":
+			return void reset();
+		case "console":
+			return setConsole(!consoleOpen.value);
+		case "outline":
+			return setOutline(!outlineOpen.value);
+		case "reload":
+			return preview.value?.reload();
+		case "shortcuts":
+			shortcutsOpen.value = true;
+			return;
+		case "palette":
+			paletteOpen.value = true;
+			return;
+		case "next":
+			return goTo(currentNo.value + 1);
+		case "prev":
+			return goTo(currentNo.value - 1);
+		case "first":
+			return goTo(1);
+		case "last":
+			return goTo(total.value);
+		case "focus-editor":
+			return editor.value?.focus();
+		case "retry":
+			return void session.boot(doc.value);
 	}
 }
-function retry() {
-	void session.boot(doc.value);
-}
+
+const SHORTCUTS = {
+	palette: "mod+k",
+	save: "mod+s",
+	console: "mod+j",
+	outline: "mod+b",
+	next: "alt+pagedown",
+	prev: "alt+pageup",
+	present: "mod+shift+enter",
+	shortcuts: "shift+?",
+} as const;
+for (const [action, keys] of Object.entries(SHORTCUTS)) useShortcut(keys, () => run(action), { description: action });
+
+const paletteActions = computed<PaletteAction[]>(() => [
+	{ value: "present", label: "Present from the start", icon: "play", group: "Present", shortcut: SHORTCUTS.present, disabled: !ready.value },
+	{ value: "presenter", label: "Open presenter view", icon: "presenter", group: "Present", disabled: !ready.value },
+	{ value: "overview", label: "Open slide overview", icon: "grid", group: "Present", disabled: !ready.value },
+	{ value: "open-slide", label: "Open this slide in a new tab", icon: "external", group: "Present", disabled: !ready.value },
+	{ value: "next", label: "Next slide", icon: "chevronRight", group: "Navigate", shortcut: SHORTCUTS.next },
+	{ value: "prev", label: "Previous slide", icon: "chevronLeft", group: "Navigate", shortcut: SHORTCUTS.prev },
+	{ value: "first", label: "First slide", icon: "chevronUp", group: "Navigate" },
+	{ value: "last", label: "Last slide", icon: "chevronDown", group: "Navigate" },
+	{ value: "focus-editor", label: "Focus the editor", icon: "file", group: "Navigate" },
+	{ value: "save", label: "Save and sync", icon: "save", group: "File", shortcut: SHORTCUTS.save },
+	{ value: "download", label: "Download slides.md", icon: "download", group: "File" },
+	{ value: "copy", label: "Copy markdown", icon: "copy", group: "File", keywords: ["clipboard"] },
+	{ value: "reset", label: "Reset to the sample deck…", icon: "trash", group: "File", keywords: ["clear", "new"] },
+	{ value: "outline", label: outlineOpen.value ? "Hide slide outline" : "Show slide outline", icon: "sidebar", group: "View", shortcut: SHORTCUTS.outline, keywords: ["sidebar"] },
+	{ value: "console", label: consoleOpen.value ? "Hide guest console" : "Show guest console", icon: "panelBottom", group: "View", shortcut: SHORTCUTS.console, keywords: ["terminal", "log", "shell"] },
+	{ value: "reload", label: "Reload preview", icon: "reset", group: "View", disabled: !ready.value },
+	{ value: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard", group: "View", keywords: ["help", "keys"] },
+]);
+
+const shortcutGroups = [
+	{
+		title: "General",
+		items: [
+			{ keys: SHORTCUTS.palette, label: "Command palette" },
+			{ keys: SHORTCUTS.save, label: "Save and sync to the VM" },
+			{ keys: SHORTCUTS.present, label: "Present from the start" },
+			{ keys: SHORTCUTS.shortcuts, label: "Show this list" },
+		],
+	},
+	{
+		title: "Layout",
+		items: [
+			{ keys: SHORTCUTS.outline, label: "Toggle slide outline" },
+			{ keys: SHORTCUTS.console, label: "Toggle guest console" },
+		],
+	},
+	{
+		title: "Slides",
+		items: [
+			{ keys: SHORTCUTS.next, label: "Next slide" },
+			{ keys: SHORTCUTS.prev, label: "Previous slide" },
+			{ keys: "arrowup", label: "Previous slide in the outline" },
+			{ keys: "arrowdown", label: "Next slide in the outline" },
+		],
+	},
+	{
+		title: "Editor",
+		items: [
+			{ keys: "mod+f", label: "Find" },
+			{ keys: "mod+/", label: "Toggle comment" },
+			{ keys: "mod+z", label: "Undo" },
+			{ keys: "mod+shift+z", label: "Redo" },
+		],
+	},
+];
 
 const SYNC_LABEL: Record<SyncState, string> = {
 	synced: "Synced",
@@ -133,96 +274,164 @@ const SYNC_LABEL: Record<SyncState, string> = {
 	error: "Sync failed",
 };
 const syncLabel = computed(() => (ready.value || sync.value !== "synced" ? SYNC_LABEL[sync.value] : "Saved locally"));
+const phaseLabel = computed(() => (session.unsupported.value.length ? "unsupported" : PHASE_LABEL[status.value.phase].toLowerCase()));
+const tone = computed(() => {
+	if (session.unsupported.value.length || status.value.phase === "error") return "error";
+	if (ready.value) return "ready";
+	return busy.value ? "busy" : "idle";
+});
+const coarse = matchMedia("(pointer: coarse)").matches;
 
 onMounted(() => {
-	window.addEventListener("keydown", onKey);
+	requestAnimationFrame(syncPanels);
 	void session.boot(doc.value);
 });
-onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 </script>
 
 <template>
-	<div class="app" :class="{ dragging }">
+	<div class="app">
 		<TopBar
 			:status="status"
 			:elapsed-ms="elapsedMs"
 			:busy="busy"
 			:unsupported="session.unsupported.value.length > 0"
 			:mock="mock"
-			@present="openGuest('/')"
-			@presenter="openGuest(`/presenter/${currentNo}`)"
-			@overview="openGuest('/overview')"
-			@download="download"
-			@reset="reset"
+			:deck-title="deckTitle"
+			:dirty="sync !== 'synced'"
+			@palette="paletteOpen = true"
+			@action="run"
 		/>
 
-		<main ref="main" class="main" :style="{ '--split': ratio }">
-			<section class="pane editor-pane" aria-label="Editor">
-				<header class="pane-head">
-					<div class="tab"><Icon name="file" :size="14" /><span>slides.md</span></div>
-					<span class="sync" :class="`sync-${sync}`" :title="session.syncError.value || undefined" data-testid="sync-state">
-						<span class="sync-dot" />{{ syncLabel }}
-					</span>
-					<span class="spacer" />
-					<span class="head-meta">{{ total }} {{ total === 1 ? "slide" : "slides" }}</span>
-					<kbd class="hide-sm" title="Save and sync now">{{ saveKey }}</kbd>
-				</header>
-				<CodeEditor ref="editor" class="editor" :initial="initial" @change="onChange" @cursor-line="onCursorLine" />
-			</section>
-
-			<div class="gutter" role="separator" aria-orientation="vertical" aria-label="Resize editor and preview" @pointerdown="startDrag" />
-
-			<section class="pane preview-pane" aria-label="Preview">
-				<header class="pane-head">
-					<span class="pane-title">Preview</span>
-					<div class="nav">
-						<button class="btn ghost small" :disabled="currentNo <= 1" title="Previous slide" @click="goTo(currentNo - 1)">
-							<Icon name="chevronLeft" :size="15" />
-						</button>
-						<span class="counter" data-testid="slide-counter">{{ currentNo }} / {{ total }}</span>
-						<button class="btn ghost small" :disabled="currentNo >= total" title="Next slide" @click="goTo(currentNo + 1)">
-							<Icon name="chevronRight" :size="15" />
-						</button>
-					</div>
-					<span class="slide-title">{{ currentSlide?.title }}</span>
-					<span class="spacer" />
-					<button class="btn ghost small" :disabled="!ready" title="Reload preview" @click="preview?.reload()">
-						<Icon name="reset" :size="14" />
-					</button>
-					<button class="btn ghost small" :disabled="!ready" title="Open this slide in a new tab" @click="openGuest(`/${currentNo}`)">
-						<Icon name="external" :size="14" />
-					</button>
-				</header>
-				<div class="stage-wrap" :class="{ booting: !ready }">
-					<div class="stage">
-						<SlidePreview ref="preview" :guest="session.guest.value" :ready="ready" :dragging="dragging" @slide="onPreviewSlide" />
-						<BootPanel
-							v-if="!ready"
-							:status="status"
-							:phase-at="session.phaseAt"
-							:elapsed-ms="elapsedMs"
-							:log-lines="session.logLines.value"
-							:unsupported="session.unsupported.value"
-							@retry="retry"
+		<Resizable
+			orientation="vertical"
+			class="workspace"
+			aria-label="Workspace and console"
+			auto-save-id="unslidev:layout-v"
+			:controller="vertical"
+			@layout-change="syncPanels"
+		>
+			<ResizablePanel id="workspace-main" :min-size="30">
+				<Resizable class="main" aria-label="Outline, editor and preview" auto-save-id="unslidev:layout-h" :controller="horizontal" @layout-change="syncPanels">
+					<ResizablePanel id="outline" class="pane outline-pane" default-size="232px" min-size="180px" max-size="380px" collapsible>
+						<header class="pane-head">
+							<span class="pane-title">Slides</span>
+							<span class="badge">{{ total }}</span>
+							<span class="spacer" />
+							<IconButton icon="sidebar" label="Hide slide outline" :shortcut="SHORTCUTS.outline" small @click="setOutline(false)" />
+						</header>
+						<SlideOutline :slides="slides" :current="currentNo" :editing="editingNo" @select="(s) => revealSlide(s, false)" />
+					</ResizablePanel>
+					<ResizableHandle class="handle" aria-label="Resize slide outline" />
+					<ResizablePanel id="editor" class="pane editor-pane" :default-size="40" :min-size="20">
+						<header class="pane-head">
+							<IconButton
+								v-if="!outlineOpen"
+								icon="sidebar"
+								label="Show slide outline"
+								:shortcut="SHORTCUTS.outline"
+								small
+								@click="setOutline(true)"
+							/>
+							<div class="tab"><Icon name="file" :size="13" /><span>slides.md</span></div>
+							<span class="crumb" data-testid="editing-crumb">
+								<Icon name="chevronRight" :size="12" />
+								<span class="crumb-no">{{ editingNo }}</span>
+								<span class="crumb-title">{{ numbered.find((s) => s.no === editingNo)?.title || "Untitled" }}</span>
+							</span>
+						</header>
+						<CodeEditor
+							ref="editor"
+							class="editor"
+							:initial="initial"
+							@change="onChange"
+							@cursor-line="onCursorLine"
+							@cursor="(line, col) => (cursor = { line, col })"
 						/>
-					</div>
-				</div>
-				<SlideOutline :slides="slides" :current="currentNo" :editing="editingNo" @select="selectSlide" />
-			</section>
-		</main>
+					</ResizablePanel>
+					<ResizableHandle class="handle" aria-label="Resize editor and preview" data-testid="split-handle" />
+					<ResizablePanel id="preview" class="pane preview-pane" :min-size="25">
+						<header class="pane-head">
+							<div class="nav">
+								<IconButton icon="chevronLeft" label="Previous slide" :shortcut="SHORTCUTS.prev" small :disabled="currentNo <= 1" @click="goTo(currentNo - 1)" />
+								<span class="counter" data-testid="slide-counter">{{ currentNo }} / {{ total }}</span>
+								<IconButton icon="chevronRight" label="Next slide" :shortcut="SHORTCUTS.next" small :disabled="currentNo >= total" @click="goTo(currentNo + 1)" />
+							</div>
+							<span class="slide-title">{{ currentSlide?.title }}</span>
+							<span class="spacer" />
+							<IconButton icon="reset" label="Reload preview" small :disabled="!ready" @click="preview?.reload()" />
+							<IconButton icon="external" label="Open this slide in a new tab" small :disabled="!ready" @click="run('open-slide')" />
+						</header>
+						<div class="stage-wrap" :class="{ booting: !ready }">
+							<div class="stage">
+								<SlidePreview ref="preview" :guest="session.guest.value" :ready="ready" @slide="(no) => (currentNo = no)" />
+								<BootPanel
+									v-if="!ready"
+									:status="status"
+									:phase-at="session.phaseAt"
+									:elapsed-ms="elapsedMs"
+									:log-lines="session.logLines.value"
+									:unsupported="session.unsupported.value"
+									@retry="run('retry')"
+								/>
+							</div>
+						</div>
+					</ResizablePanel>
+				</Resizable>
+			</ResizablePanel>
+			<ResizableHandle class="handle" aria-label="Resize guest console" />
+			<ResizablePanel id="console" class="console-pane" :default-size="0" min-size="180px" collapsible>
+				<GuestConsole
+					:lines="session.logLines.value"
+					:can-exec="ready"
+					@close="setConsole(false)"
+					@clear="session.clearLog()"
+					@exec="session.exec"
+				/>
+			</ResizablePanel>
+		</Resizable>
 
-		<GuestConsole
-			:lines="session.logLines.value"
-			:open="consoleOpen"
-			:can-exec="ready"
-			@toggle="consoleOpen = !consoleOpen"
-			@clear="session.clearLog()"
-			@exec="session.exec"
+		<StatusBar
+			:console-open="consoleOpen"
+			:phase="phaseLabel"
+			:tone="tone"
+			:sync="sync"
+			:sync-label="syncLabel"
+			:sync-error="session.syncError.value || undefined"
+			:line="cursor.line"
+			:col="cursor.col"
+			:current="currentNo"
+			:total="total"
+			:layout="currentSlide?.layout ?? (currentSlide?.index === 0 ? 'cover' : 'default')"
+			:chars="doc.length"
+			:log-count="session.logLines.value.length"
+			@update:console-open="setConsole"
+			@palette="paletteOpen = true"
+			@shortcuts="shortcutsOpen = true"
 		/>
 
-		<Transition name="toast">
-			<div v-if="toast" class="toast" role="status">{{ toast }}</div>
-		</Transition>
+		<CommandPalette
+			v-model:open="paletteOpen"
+			:actions="paletteActions"
+			:slides="slides"
+			:current="currentNo"
+			@run="run"
+			@slide="(s) => revealSlide(s, !coarse)"
+		/>
+		<ShortcutsDialog v-model:open="shortcutsOpen" :groups="shortcutGroups" />
+
+		<ToastRegion side="bottom" align="end" class="toasts">
+			<Toast>
+				<Icon data-show="success" name="circleCheck" :size="16" />
+				<Icon data-show="info" name="info" :size="16" />
+				<Icon data-show="error" name="alert" :size="16" />
+				<div class="toast-text">
+					<ToastTitle />
+					<ToastDescription />
+				</div>
+				<ToastClose class="btn icon small muted" aria-label="Dismiss" />
+			</Toast>
+		</ToastRegion>
+		<OverlayHost />
 	</div>
 </template>
 
@@ -233,14 +442,18 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 	flex-direction: column;
 	min-width: 0;
 }
-.app.dragging {
-	cursor: col-resize;
-	user-select: none;
-}
-.main {
+.workspace {
 	flex: 1;
 	min-height: 0;
-	display: flex;
+	border: 0;
+	border-radius: 0;
+}
+.workspace :deep([data-slot="resizable-panel"]) {
+	padding: 0;
+}
+.main {
+	height: 100%;
+	min-height: 0;
 }
 .pane {
 	display: flex;
@@ -248,113 +461,99 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 	min-width: 0;
 	min-height: 0;
 }
+.outline-pane {
+	background: var(--bg-1);
+}
 .editor-pane {
-	flex: 0 0 calc(var(--split) * 100%);
 	background: var(--ed-bg);
 }
 .preview-pane {
-	flex: 1 1 0;
 	background: var(--bg-0);
+}
+.console-pane {
+	min-height: 0;
 }
 .editor {
 	flex: 1;
 }
-.gutter {
-	flex: none;
-	width: 5px;
-	margin: 0 -2px;
-	position: relative;
-	z-index: 2;
-	cursor: col-resize;
-	touch-action: none;
-}
-.gutter::after {
-	content: "";
-	position: absolute;
-	inset: 0 2px;
+
+.handle {
 	background: var(--border);
 	transition: background 0.12s;
 }
-.gutter:hover::after,
-.dragging .gutter::after {
+.handle:is(:hover, [data-hovering], [data-dragging], :focus-visible) {
 	background: var(--accent);
-	inset: 0 1px;
+}
+.handle:focus-visible {
+	outline: none;
+	box-shadow: 0 0 0 2px var(--accent-soft);
+}
+:global([data-slot="resizable"][data-dragging] .preview-frame) {
+	pointer-events: none;
 }
 
 .pane-head {
 	display: flex;
 	align-items: center;
-	gap: 10px;
+	gap: 8px;
 	height: var(--pane-head-h);
-	padding: 0 8px 0 12px;
+	padding: 0 6px 0 10px;
 	border-bottom: 1px solid var(--border);
 	background: var(--bg-1);
 	flex: none;
 	min-width: 0;
 	white-space: nowrap;
 }
+.pane-title {
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--fg-muted);
+}
+.badge {
+	font: 600 10.5px/16px var(--font-mono);
+	padding: 0 6px;
+	border-radius: 999px;
+	color: var(--fg);
+	background: var(--bg-3);
+}
 .tab {
 	display: flex;
 	align-items: center;
-	gap: 7px;
-	height: 26px;
-	padding: 0 10px 0 8px;
+	gap: 6px;
+	height: 24px;
+	padding: 0 9px 0 7px;
 	border-radius: 6px;
-	background: var(--bg-2);
-	border: 1px solid var(--border);
-	font-family: var(--font-mono);
-	font-size: 12px;
+	background: var(--bg-3);
+	font: 12px var(--font-mono);
 	color: var(--fg-strong);
+	flex: none;
 }
 .tab :deep(.icon) {
 	color: var(--accent);
 }
-.sync {
+.crumb {
 	display: flex;
 	align-items: center;
 	gap: 6px;
-	font-size: 12px;
+	min-width: 0;
 	color: var(--fg-muted);
+	font-size: 12px;
+}
+.crumb-no {
+	font: 600 10.5px/16px var(--font-mono);
+	padding: 0 5px;
+	border-radius: 4px;
+	background: var(--bg-3);
+	color: var(--fg);
+}
+.crumb-title {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-.sync-dot {
-	width: 6px;
-	height: 6px;
-	border-radius: 50%;
-	background: var(--ok);
-	flex: none;
-}
-.sync-pending .sync-dot,
-.sync-writing .sync-dot {
-	background: var(--accent);
-	animation: blink 0.9s ease-in-out infinite;
-}
-.sync-queued .sync-dot {
-	background: var(--warn);
-}
-.sync-error {
-	color: var(--err);
-}
-.sync-error .sync-dot {
-	background: var(--err);
-}
-@keyframes blink {
-	50% {
-		opacity: 0.3;
-	}
-}
 .spacer {
 	flex: 1;
-}
-.head-meta {
-	font-size: 12px;
-	color: var(--fg-muted);
-}
-.pane-title {
-	font-weight: 600;
-	color: var(--fg-strong);
-	font-size: 12.5px;
 }
 .nav {
 	display: flex;
@@ -364,7 +563,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 .counter {
 	font: 12px var(--font-mono);
 	color: var(--fg);
-	min-width: 44px;
+	min-width: 48px;
 	text-align: center;
 	font-variant-numeric: tabular-nums;
 }
@@ -380,25 +579,25 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 	flex: 1;
 	min-height: 0;
 	position: relative;
-	padding: 20px;
+	padding: 24px;
 	container-type: size;
 	display: flex;
 	align-items: center;
 	justify-content: center;
 	background-color: var(--bg-0);
-	background-image: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.045) 1px, transparent 0);
-	background-size: 18px 18px;
+	background-image: radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.05) 1px, transparent 0);
+	background-size: 20px 20px;
 }
 .stage {
 	position: relative;
-	width: min(100cqw - 40px, (100cqh - 40px) * 16 / 9);
+	width: min(100cqw - 48px, (100cqh - 48px) * 16 / 9);
 	aspect-ratio: 16 / 9;
-	border-radius: 8px;
+	border-radius: 10px;
 	overflow: hidden;
 	background: #121212;
 	box-shadow:
-		0 0 0 1px var(--border),
-		0 30px 60px -24px rgba(0, 0, 0, 0.7);
+		0 0 0 1px var(--border-strong),
+		0 30px 70px -24px rgba(0, 0, 0, 0.8);
 }
 .stage-wrap.booting {
 	padding: 0;
@@ -414,59 +613,51 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKey));
 	overflow: visible;
 }
 
-.toast {
-	position: fixed;
-	left: 50%;
-	bottom: 48px;
-	transform: translateX(-50%);
-	padding: 8px 14px;
-	border-radius: 8px;
-	background: var(--bg-3);
-	border: 1px solid var(--border-strong);
-	color: var(--fg-strong);
-	font-size: 12.5px;
-	box-shadow: 0 12px 30px -10px rgba(0, 0, 0, 0.6);
-	z-index: 20;
-	white-space: nowrap;
-	max-width: calc(100vw - 32px);
-	overflow: hidden;
-	text-overflow: ellipsis;
+.toasts {
+	margin-bottom: calc(var(--statusbar-h) + 10px);
 }
-.toast-enter-active,
-.toast-leave-active {
-	transition:
-		opacity 0.18s,
-		transform 0.18s;
+.toasts :deep([data-slot="toast"]) {
+	padding: 10px 8px 10px 12px;
+	flex-wrap: nowrap;
 }
-.toast-enter-from,
-.toast-leave-to {
-	opacity: 0;
-	transform: translate(-50%, 6px);
+.toast-text {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.toasts :deep([data-show]) {
+	display: none;
+}
+.toasts :deep([data-type="success"] [data-show="success"]),
+.toasts :deep([data-type="info"] [data-show="info"]),
+.toasts :deep([data-type="error"] [data-show="error"]) {
+	display: block;
 }
 
-/* Phones: preview on top, editor below, no split handle. */
 @media (max-width: 760px) {
 	.app {
 		--topbar-h: 46px;
 		--pane-head-h: 36px;
-		--console-h: 200px;
 	}
+	/* Resizable writes the row direction inline; phones stack preview over editor instead. */
 	.main {
-		flex-direction: column;
+		flex-direction: column !important;
 	}
-	.gutter,
-	.hide-sm,
+	.main > .handle,
+	.outline-pane,
 	.slide-title,
-	.pane-title {
+	.crumb {
 		display: none;
 	}
 	.preview-pane {
 		order: -1;
-		flex: none;
+		flex: none !important;
 		border-bottom: 1px solid var(--border);
 	}
 	.editor-pane {
-		flex: 1 1 auto;
+		flex: 1 1 auto !important;
 		min-height: 160px;
 	}
 	.stage-wrap {

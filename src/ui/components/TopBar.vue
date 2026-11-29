@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { Button } from "@ui-sdk/vue/button";
+import { Menu, MenuContent, MenuGroup, MenuGroupLabel, MenuItem, MenuItemIcon, MenuSeparator, MenuShortcut, MenuTrigger } from "@ui-sdk/vue/menu";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/vue/tooltip";
+import { useShortcutHint } from "@ui-sdk/vue/shortcuts";
 import { computed } from "vue";
 import type { GuestStatus } from "../../guest/types.ts";
 import { formatElapsed, PHASE_LABEL } from "../phases.ts";
@@ -12,8 +16,10 @@ const props = defineProps<{
 	busy: boolean;
 	unsupported: boolean;
 	mock: boolean;
+	deckTitle: string;
+	dirty: boolean;
 }>();
-defineEmits<{ present: []; presenter: []; overview: []; download: []; reset: [] }>();
+const emit = defineEmits<{ action: [value: string]; palette: [] }>();
 
 const ready = computed(() => props.status.phase === "ready");
 const label = computed(() => (props.unsupported ? "Unsupported" : PHASE_LABEL[props.status.phase]));
@@ -24,76 +30,148 @@ const tone = computed(() => {
 	return "idle";
 });
 const progress = computed(() => props.status.progress);
-const title = computed(() => [props.status.message, props.status.error].filter(Boolean).join(" — "));
+const detail = computed(() => [props.status.message, props.status.error].filter(Boolean).join(" — ") || label.value);
+const { text: paletteKeys } = useShortcutHint("mod+k");
 </script>
 
 <template>
 	<header class="topbar">
 		<div class="brand">
-			<img :src="`${base}favicon.svg`" alt="" width="22" height="22" />
+			<img :src="`${base}favicon.svg`" alt="" width="20" height="20" />
 			<span class="wordmark"><span class="un">un</span>slidev</span>
+			<span class="crumb-sep" aria-hidden="true">/</span>
+			<span class="crumb" :title="deckTitle">{{ deckTitle }}</span>
+			<span v-if="dirty" class="dirty" title="Unsynced changes" aria-label="Unsynced changes" />
 			<span v-if="mock" class="mock-tag" title="Running against the mock guest (?mock)">mock</span>
 		</div>
 
-		<div class="pill" :class="`tone-${tone}`" :title="title" role="status" aria-live="polite" data-testid="status-pill">
-			<span class="dot" />
-			<span class="phase" data-testid="status-phase">{{ label }}</span>
-			<span class="msg">{{ status.message }}</span>
-			<span class="time">{{ formatElapsed(elapsedMs) }}</span>
-			<span v-if="busy" class="bar" :class="{ indeterminate: progress === undefined }">
-				<span class="fill" :style="progress !== undefined ? { width: `${Math.round(progress * 100)}%` } : undefined" />
-			</span>
-		</div>
+		<Button class="search" data-testid="palette-trigger" @click="emit('palette')">
+			<Icon name="search" :size="14" />
+			<span class="search-text">Search slides or run a command…</span>
+			<kbd aria-hidden="true">{{ paletteKeys }}</kbd>
+		</Button>
 
-		<nav class="actions">
-			<button class="btn primary" :disabled="!ready" title="Open the deck in a new tab" @click="$emit('present')">
-				<Icon name="play" /><span class="lbl">Present</span>
-			</button>
-			<button class="btn" :disabled="!ready" title="Presenter view for the current slide" @click="$emit('presenter')">
-				<Icon name="presenter" /><span class="lbl">Presenter</span>
-			</button>
-			<button class="btn" :disabled="!ready" title="Slide overview" @click="$emit('overview')">
-				<Icon name="grid" /><span class="lbl">Overview</span>
-			</button>
-			<span class="sep" />
-			<button class="btn icon-only" title="Download slides.md" data-testid="download" @click="$emit('download')">
-				<Icon name="download" />
-			</button>
-			<button class="btn icon-only" title="Reset to the sample deck (undo with Ctrl+Z)" data-testid="reset" @click="$emit('reset')">
-				<Icon name="reset" />
-			</button>
-		</nav>
+		<div class="right">
+			<Tooltip :delay="300">
+				<TooltipTrigger
+					class="pill"
+					:class="`tone-${tone}`"
+					data-testid="status-pill"
+					aria-label="VM status"
+					@click="emit('action', 'console')"
+				>
+					<span class="dot" />
+					<span class="phase" data-testid="status-phase">{{ label }}</span>
+					<span class="time">{{ formatElapsed(elapsedMs) }}</span>
+					<span v-if="busy" class="bar" :class="{ indeterminate: progress === undefined }">
+						<span class="fill" :style="progress !== undefined ? { width: `${Math.round(progress * 100)}%` } : undefined" />
+					</span>
+				</TooltipTrigger>
+				<TooltipContent side="bottom" :side-offset="6" class="pill-tip">{{ detail }}</TooltipContent>
+			</Tooltip>
+
+			<div class="present">
+				<Button
+					class="btn present-main"
+					data-variant="solid"
+					:disabled="!ready"
+					focusable-when-disabled
+					data-testid="present"
+					@click="emit('action', 'present')"
+				>
+					<Icon name="play" :size="13" /><span class="lbl">Present</span>
+				</Button>
+				<Menu @action="(v: string) => emit('action', v)">
+					<MenuTrigger class="btn present-more" data-variant="solid" aria-label="More ways to present" :disabled="!ready">
+						<Icon name="chevronDown" :size="13" />
+					</MenuTrigger>
+					<MenuContent align="end" :side-offset="6">
+						<MenuItem value="present"><MenuItemIcon><Icon name="play" :size="14" /></MenuItemIcon>Present from the start</MenuItem>
+						<MenuItem value="presenter"><MenuItemIcon><Icon name="presenter" :size="14" /></MenuItemIcon>Presenter view</MenuItem>
+						<MenuItem value="overview"><MenuItemIcon><Icon name="grid" :size="14" /></MenuItemIcon>Slide overview</MenuItem>
+						<MenuSeparator />
+						<MenuItem value="open-slide"><MenuItemIcon><Icon name="external" :size="14" /></MenuItemIcon>Open this slide in a new tab</MenuItem>
+					</MenuContent>
+				</Menu>
+			</div>
+
+			<Menu @action="(v: string) => emit('action', v)">
+				<MenuTrigger class="btn icon muted" aria-label="More actions" data-testid="more-menu">
+					<Icon name="more" :size="16" />
+				</MenuTrigger>
+				<MenuContent align="end" :side-offset="6">
+					<MenuGroup>
+						<MenuGroupLabel>File</MenuGroupLabel>
+						<MenuItem value="save" shortcut="mod+s"><MenuItemIcon><Icon name="save" :size="14" /></MenuItemIcon>Save and sync<MenuShortcut /></MenuItem>
+						<MenuItem value="download" data-testid="download"><MenuItemIcon><Icon name="download" :size="14" /></MenuItemIcon>Download slides.md</MenuItem>
+						<MenuItem value="copy"><MenuItemIcon><Icon name="copy" :size="14" /></MenuItemIcon>Copy markdown</MenuItem>
+					</MenuGroup>
+					<MenuSeparator />
+					<MenuGroup>
+						<MenuGroupLabel>View</MenuGroupLabel>
+						<MenuItem value="outline" shortcut="mod+b"><MenuItemIcon><Icon name="sidebar" :size="14" /></MenuItemIcon>Toggle slide outline<MenuShortcut /></MenuItem>
+						<MenuItem value="console" shortcut="mod+j"><MenuItemIcon><Icon name="panelBottom" :size="14" /></MenuItemIcon>Toggle guest console<MenuShortcut /></MenuItem>
+						<MenuItem value="reload" :disabled="!ready"><MenuItemIcon><Icon name="reset" :size="14" /></MenuItemIcon>Reload preview</MenuItem>
+						<MenuItem value="shortcuts" shortcut="shift+?"><MenuItemIcon><Icon name="keyboard" :size="14" /></MenuItemIcon>Keyboard shortcuts<MenuShortcut /></MenuItem>
+					</MenuGroup>
+					<MenuSeparator />
+					<MenuItem value="reset" destructive data-testid="reset" data-agent-confirm="Replaces everything in slides.md with the sample deck"><MenuItemIcon><Icon name="trash" :size="14" /></MenuItemIcon>Reset to the sample deck…</MenuItem>
+				</MenuContent>
+			</Menu>
+		</div>
 	</header>
 </template>
 
 <style scoped>
 .topbar {
-	display: flex;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(200px, 440px) minmax(0, 1fr);
 	align-items: center;
 	gap: 16px;
 	height: var(--topbar-h);
-	padding: 0 10px 0 14px;
+	padding: 0 8px 0 14px;
 	background: var(--bg-1);
 	border-bottom: 1px solid var(--border);
-	min-width: 0;
 }
 .brand {
 	display: flex;
 	align-items: center;
-	gap: 9px;
-	flex: none;
+	gap: 8px;
+	min-width: 0;
 }
 .wordmark {
 	font-weight: 700;
-	font-size: 15px;
+	font-size: 14px;
 	letter-spacing: -0.01em;
 	color: var(--fg-strong);
+	flex: none;
 }
 .wordmark .un {
 	color: var(--accent);
 	font-weight: 600;
 }
+.crumb-sep {
+	color: var(--border-strong);
+	font-size: 16px;
+	flex: none;
+}
+.crumb {
+	color: var(--fg);
+	font-weight: 500;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	min-width: 0;
+}
+.dirty {
+	flex: none;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--warn);
+}
 .mock-tag {
+	flex: none;
 	font: 600 10px/16px var(--font-mono);
 	text-transform: uppercase;
 	letter-spacing: 0.06em;
@@ -103,25 +181,61 @@ const title = computed(() => [props.status.message, props.status.error].filter(B
 	background: color-mix(in srgb, var(--warn) 14%, transparent);
 }
 
-.pill {
-	position: relative;
+.search {
+	justify-content: flex-start;
+	gap: 8px;
+	width: 100%;
+	height: 30px;
+	padding: 0 6px 0 10px;
+	border: 1px solid var(--border-strong);
+	border-radius: 8px;
+	background: var(--bg-2);
+	color: var(--fg-muted);
+	font-weight: 450;
+	transition:
+		border-color 0.12s,
+		background 0.12s;
+}
+.search:hover {
+	border-color: #4a4e5e;
+	background: var(--bg-3);
+	color: var(--fg);
+}
+.search-text {
+	flex: 1;
+	text-align: start;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.right {
 	display: flex;
 	align-items: center;
-	gap: 8px;
-	height: 28px;
-	padding: 0 12px 0 10px;
-	margin: 0 auto;
-	max-width: 520px;
+	justify-content: flex-end;
+	gap: 6px;
 	min-width: 0;
+}
+
+.pill {
+	position: relative;
+	gap: 7px;
+	height: 28px;
+	padding: 0 10px 0 9px;
+	min-width: 0;
+	border: 1px solid var(--border);
 	border-radius: 999px;
 	background: var(--bg-2);
-	border: 1px solid var(--border);
-	font-size: 12.5px;
+	font-size: 12px;
+	font-weight: 500;
 	overflow: hidden;
 }
+.pill:hover {
+	border-color: var(--border-strong);
+	background: var(--bg-3);
+}
 .dot {
-	width: 8px;
-	height: 8px;
+	width: 7px;
+	height: 7px;
 	border-radius: 50%;
 	flex: none;
 	background: var(--fg-muted);
@@ -141,33 +255,17 @@ const title = computed(() => [props.status.message, props.status.error].filter(B
 	border-color: color-mix(in srgb, var(--err) 45%, var(--border));
 }
 .phase {
-	font-weight: 600;
 	color: var(--fg-strong);
-	flex: none;
-}
-.msg {
-	color: var(--fg-muted);
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	min-width: 0;
 }
 .time {
-	font-family: var(--font-mono);
-	font-size: 11.5px;
+	font: 11px var(--font-mono);
 	color: var(--fg-muted);
 	font-variant-numeric: tabular-nums;
-	flex: none;
-	margin-left: auto;
-	padding-left: 4px;
 }
 .bar {
 	position: absolute;
-	left: 0;
-	right: 0;
-	bottom: 0;
+	inset: auto 0 0;
 	height: 2px;
-	background: transparent;
 }
 .bar .fill {
 	display: block;
@@ -178,6 +276,9 @@ const title = computed(() => [props.status.message, props.status.error].filter(B
 .bar.indeterminate .fill {
 	width: 30%;
 	animation: slide 1.4s ease-in-out infinite;
+}
+.pill-tip {
+	max-width: 360px;
 }
 @keyframes slide {
 	from {
@@ -193,25 +294,30 @@ const title = computed(() => [props.status.message, props.status.error].filter(B
 	}
 }
 
-.actions {
+.present {
 	display: flex;
-	align-items: center;
-	gap: 4px;
-	flex: none;
 }
-.sep {
-	width: 1px;
-	height: 18px;
-	background: var(--border);
-	margin: 0 4px;
+.present-main {
+	border-start-end-radius: 0;
+	border-end-end-radius: 0;
+	padding: 0 10px 0 9px;
+}
+.present-more {
+	width: 24px;
+	padding: 0;
+	border-start-start-radius: 0;
+	border-end-start-radius: 0;
+	border-inline-start: 1px solid color-mix(in srgb, var(--on-accent) 30%, transparent);
 }
 
 @media (max-width: 1100px) {
-	.actions .btn:not(.primary) .lbl {
-		display: none;
+	.topbar {
+		grid-template-columns: auto minmax(120px, 1fr) auto;
 	}
-	.actions .btn:not(.primary) {
-		padding: 0 7px;
+	.crumb,
+	.crumb-sep,
+	.time {
+		display: none;
 	}
 }
 @media (max-width: 760px) {
@@ -221,27 +327,22 @@ const title = computed(() => [props.status.message, props.status.error].filter(B
 	}
 	.wordmark,
 	.mock-tag,
-	.msg {
+	.search kbd {
 		display: none;
 	}
-	.pill {
-		margin: 0;
-		padding: 0 10px 0 9px;
-		flex: 1 1 auto;
-		max-width: none;
+	.search-text,
+	.lbl {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
 	}
-	.actions {
-		margin-left: auto;
-		gap: 2px;
-	}
-	.actions .btn .lbl {
-		display: none;
-	}
-	.actions .btn {
-		padding: 0 7px;
-	}
-	.sep {
-		display: none;
+	.search {
+		width: 30px;
+		justify-self: end;
+		padding: 0;
+		justify-content: center;
 	}
 }
 </style>
