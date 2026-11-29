@@ -1,0 +1,26 @@
+# PR bodies follow the /pr skill's template (.github/pull_request_template.md):
+# Summary, Evidence with a before and after, and Merge Danger with its door and
+# blast radius, every placeholder filled in.
+name: PR body
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          fail=0
+          for want in '## Summary' '## Evidence' '**Before:**' '**After:**' '## Merge Danger' '**Door:**' '**Blast Radius:**'; do
+            grep -qF -- "$want" <<< "$BODY" || { echo "::error::The PR body has no \"$want\". Write it with the /pr skill."; fail=1; }
+          done
+          if grep -qE '<(diagram, diff-sketch, or tree|screenshot/output/[a-z]+ test run|one-way or two-way|one-word description)>' <<< "$BODY"; then
+            echo "::error::The PR body still has template placeholders."; fail=1
+          fi
+          exit $fail
