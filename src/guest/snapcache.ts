@@ -12,10 +12,15 @@
 // and the next save overwrites it. A load checks size and digest before the
 // bytes are used.
 //
-// The digest is a SHA-256 of samples (4 KiB of every MiB, and the last 4
-// KiB), not of the whole ~600 MB: that cost about a second on each restore.
-// The size catches a truncated record, the samples catch damage that is not
-// tiny, and decodeSnapshot() checks the snapshot's structure.
+// The digest covers every byte: a SHA-256 over the SHA-256s of each 8 MiB
+// chunk, a few chunks at a time, so that hashing never copies the whole
+// snapshot. A flipped bit anywhere fails the check. It costs about 0.6 s per
+// 400 MiB on a restore (reading the record as a stream, to hash while it
+// arrives, was slower than one arrayBuffer()).
+//
+// One saved guest for the whole origin: main and its PR previews take turns.
+// Its meta records the app's base (Slidev runs under <base>vm/<vmId>/), and
+// a deployment under another base boots fresh instead of restoring it.
 
 const DB = "unslidev-guest";
 const STORE = "snapshots";
@@ -31,7 +36,8 @@ export interface SnapMeta {
 	disks: string[];
 	cpus: number;
 	memoryMiB: number;
-	/** The preview base baked into the saved Slidev (its --base): /vm/<vmId>/<port>/. */
+	/** The preview base baked into the saved Slidev (its --base): <appBase>vm/<vmId>/<port>/. */
+	appBase: string;
 	vmId: string;
 	port: number;
 	savedAt: number;
@@ -66,19 +72,25 @@ async function tx<T>(mode: IDBTransactionMode, durability: IDBTransactionDurabil
 }
 
 const hex = (b: ArrayBuffer) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
-const STRIDE = 2 ** 20;
-const SAMPLE = 4096;
+const CHUNK = 8 * 2 ** 20;
+/** Chunk digests in flight at once: digest() copies its input, so this bounds the extra memory to 32 MiB. */
+const IN_FLIGHT = 4;
 
-/** SHA-256 over the length and samples of the data: 4 KiB of every MiB, and the last 4 KiB. */
+/** SHA-256 over the length and the SHA-256 of each 8 MiB chunk of the data: every byte counts. */
 export async function digest(data: Uint8Array<ArrayBuffer>): Promise<string> {
 	const n = data.byteLength;
-	const parts: Uint8Array[] = [new TextEncoder().encode(`${n}:`)];
-	for (let at = 0; at < n; at += STRIDE) parts.push(data.subarray(at, Math.min(n, at + SAMPLE)));
-	parts.push(data.subarray(Math.max(0, n - SAMPLE)));
-	const buf = new Uint8Array(parts.reduce((s, p) => s + p.length, 0));
-	let o = 0;
-	for (const p of parts) { buf.set(p, o); o += p.length; }
-	return `s1:${hex(await crypto.subtle.digest("SHA-256", buf))}`;
+	const count = Math.ceil(n / CHUNK);
+	const buf = new Uint8Array(24 + 32 * count);
+	buf.set(new TextEncoder().encode(`${n}:${CHUNK}:`.padEnd(24, " ")));
+	let next = 0;
+	const lane = async () => {
+		for (let i = next++; i < count; i = next++) {
+			const d = await crypto.subtle.digest("SHA-256", data.subarray(i * CHUNK, Math.min(n, (i + 1) * CHUNK)));
+			buf.set(new Uint8Array(d), 24 + 32 * i);
+		}
+	};
+	await Promise.all(Array.from({ length: IN_FLIGHT }, lane));
+	return `t1:${hex(await crypto.subtle.digest("SHA-256", buf))}`;
 }
 
 /** The meta of a complete save, or null. */

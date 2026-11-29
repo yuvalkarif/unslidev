@@ -50,29 +50,43 @@ async function isolated(req) {
 	return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
-/** An image from the cache: the whole of it, or the one range asked for. */
+/**
+ * An image from the cache: the whole of it, or the one range a GET asks for.
+ * A HEAD gets the length without reading the image. An If-Range that is not
+ * the image's ETag (strong, its SHA-256) gets the whole image.
+ */
 async function disk(req, url) {
 	const sha = url.pathname.slice(DISK_PREFIX.length).split("/")[0];
 	const hit = await (await caches.open(DISKS)).match(`${url.origin}${DISK_PREFIX}${sha}`);
 	if (!hit) return new Response("not cached\n", { status: 404, headers: { "cache-control": "no-store" } });
+	const etag = `"${sha}"`;
+	const headers = {
+		"content-type": "application/octet-stream", "accept-ranges": "bytes", "etag": etag,
+		"cache-control": "no-store", "cross-origin-resource-policy": "same-origin",
+	};
+	if (req.method === "HEAD") {
+		const length = hit.headers.get("content-length") ?? String((await hit.blob()).size);
+		hit.body?.cancel().catch(() => {});
+		return new Response(null, { status: 200, headers: { ...headers, "content-length": length } });
+	}
 	// A Cache API body as a Blob stays on disk: slice() reads only the range.
 	const blob = await hit.blob();
 	const size = blob.size;
-	const headers = {
-		"content-type": "application/octet-stream", "accept-ranges": "bytes", "etag": `"${sha}"`,
-		"cache-control": "no-store", "cross-origin-resource-policy": "same-origin",
-	};
-	const range = req.headers.get("range");
-	if (!range) return new Response(req.method === "HEAD" ? null : blob, { status: 200, headers: { ...headers, "content-length": String(size) } });
-	const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
-	let start = m && m[1] !== "" ? Number(m[1]) : NaN, end = m && m[2] !== "" ? Number(m[2]) : size - 1;
-	if (m && m[1] === "" && m[2] !== "") { start = Math.max(0, size - Number(m[2])); end = size - 1; } // bytes=-N
+	const whole = () => new Response(blob, { status: 200, headers: { ...headers, "content-length": String(size) } });
+	const range = req.method === "GET" ? req.headers.get("range") : null;
+	if (!range) return whole();
+	const ifRange = req.headers.get("if-range");
+	if (ifRange !== null && ifRange.trim() !== etag) return whole();
+	const m = /^bytes\s*=\s*(\d*)\s*-\s*(\d*)$/i.exec(range.trim());
+	if (!m) return whole(); // another unit, or several ranges: the whole image, as RFC 9110 allows
+	let start = m[1] !== "" ? Number(m[1]) : NaN, end = m[2] !== "" ? Number(m[2]) : size - 1;
+	if (m[1] === "" && m[2] !== "") { start = Math.max(0, size - Number(m[2])); end = size - 1; } // bytes=-N
 	if (!(start >= 0) || start >= size || end < start) {
 		return new Response(null, { status: 416, headers: { ...headers, "content-range": `bytes */${size}` } });
 	}
 	end = Math.min(end, size - 1);
 	const part = blob.slice(start, end + 1);
-	return new Response(req.method === "HEAD" ? null : part, {
+	return new Response(part, {
 		status: 206,
 		headers: { ...headers, "content-length": String(part.size), "content-range": `bytes ${start}-${end}/${size}` },
 	});

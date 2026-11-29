@@ -57,7 +57,7 @@ const SLIDES = `${WORK}/slides.md`;
 const LOG = "/tmp/slidev.log";
 const EXIT_MARK = "[slidev exited: ";
 /** Bump when the commands, mounts or flags of a fresh boot change: older saves are ignored. */
-const SNAP_FORMAT = 1;
+const SNAP_FORMAT = 2;
 const PATH = "/opt/slidev/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 /** A saved guest could not be used: boot fresh. */
@@ -130,6 +130,8 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 	/** Set by verifyDisks() when the disk bytes are wrong: waitForServer() gives up at once. */
 	let diskProblem: string | null = null;
 	let cacheMode = opts.cache ?? true;
+	/** Marks the running guest's images as used (diskcache.touch()) every hour. */
+	let touchTimer: ReturnType<typeof setInterval> | undefined;
 
 	// writeSlides(): the newest markdown wins; writes run one at a time, and a
 	// burst of calls while one is in flight ends in a single write of the last.
@@ -251,31 +253,43 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 	}
 
 	/**
-	 * Where the kernel reads each image, and what it should hold. An image
-	 * whose SHA-256 is in the manifest and in the disk cache (diskcache.ts)
-	 * comes from there, already checked. Otherwise from its network URL,
-	 * probed for its size and ETag, and checked in the guest (md5).
+	 * Where the kernel reads each image, and what it should hold. The
+	 * manifest describes an image only if its URL is the manifest's own
+	 * neighbour of that name (an explicit ?distro= or ?image= elsewhere is
+	 * not the image the manifest lists). An image the manifest describes, by
+	 * SHA-256, and that the disk cache (diskcache.ts) serves comes from
+	 * there, already checked. Otherwise from its network URL, probed for its
+	 * size and validator, and checked in the guest (md5).
 	 */
-	async function resolveDisks(urls: Array<[name: string, url: string]>, m: Manifest | null, useCache: boolean): Promise<Disk[]> {
+	async function resolveDisks(urls: string[], m: Manifest | null, manifestUrl: string, useCache: boolean): Promise<Disk[]> {
 		if (!m) hostLog("[guest] no images manifest: the disk bytes are not checked");
-		return Promise.all(urls.map(async ([name, net]): Promise<Disk> => {
-			const e = m?.[name];
+		const dir = new URL(".", manifestUrl).href;
+		return Promise.all(urls.map(async (net): Promise<Disk> => {
+			const plain = new URL(net);
+			plain.search = "";
+			plain.hash = "";
+			const rel = plain.href.startsWith(dir) ? plain.href.slice(dir.length) : "";
+			const name = rel || plain.pathname.split("/").pop() || net;
+			const e = rel && m && Object.hasOwn(m, rel) ? m[rel] : undefined;
 			const sha = e?.sha256;
-			const cached = useCache && sha ? await diskcache.cachedUrl(sha, name) : null;
+			const cached = useCache && e && sha ? await diskcache.cachedUrl(sha, name) : null;
 			if (cached && e) return { name, url: cached, size: e.size, validator: `"${sha}"`, id: `${name}#sha256:${sha}`, want: null, sha: sha!, cached: true };
 			let size: number, validator: string;
 			try {
-				const h = await fetch(net, { method: "HEAD", cache: "no-cache" });
-				if (!h.ok) throw new Error(`HTTP ${h.status}`);
-				size = Number(h.headers.get("content-length")) || 0;
-				validator = h.headers.get("etag") ?? h.headers.get("last-modified") ?? "";
+				// As unkernel's HttpBase.open() probes it (a ranged GET past the HTTP cache), so that both see
+				// the same validator: a HEAD may get another ETag (a server that compresses, a CDN).
+				const r = await fetch(net, { headers: { range: "bytes=0-0" }, cache: "no-cache" });
+				await r.body?.cancel();
+				if (!r.ok) throw new Error(`HTTP ${r.status}`);
+				size = Number(/\/(\d+)\s*$/.exec(r.headers.get("content-range") ?? "")?.[1] ?? (r.status === 200 ? r.headers.get("content-length") : 0)) || 0;
+				validator = r.headers.get("etag") ?? r.headers.get("last-modified") ?? "";
 			} catch (err) {
-				throw new Error(`The disk image ${new URL(net).pathname} is not reachable (${(err as Error)?.message ?? err})`);
+				throw new Error(`The disk image ${plain.pathname} is not reachable (${(err as Error)?.message ?? err})`);
 			}
 			let want = e ?? null;
 			if (e && e.size !== size) { hostLog(`[guest] manifest.json says ${name} has ${e.size} bytes, the server ${size}: not checked (rebuild the manifest)`); want = null; }
 			// Keyed on the content where the manifest knows it: a deploy (a new ETag) keeps the saved guest.
-			const id = want && sha ? `${name}#sha256:${sha}` : `${new URL(net).pathname}#${validator}#${size}`;
+			const id = want && sha ? `${name}#sha256:${sha}` : `${plain.pathname}#${validator}#${size}`;
 			return { name, url: net, size, validator, id, want, sha: want ? sha ?? null : null, cached: false };
 		}));
 	}
@@ -345,56 +359,68 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		const distroNet = busted(abs(opts.distroUrl ?? `${images}alpine.erofs`));
 		const imageNet = busted(abs(opts.imageUrl ?? `${images}slidev.erofs`));
 
-		// The saved guest is read from IndexedDB (most of a restore's time) while the disks are looked up.
 		if (cacheMode === "fresh") { await snapcache.drop(); cacheMode = true; }
-		const meta = cacheMode ? await snapcache.loadMeta() : null;
-		const likely = meta && meta.format === SNAP_FORMAT && meta.cpus === cpus && meta.memoryMiB === memoryMiB && meta.port === port;
-		const tr = performance.now();
-		const data = likely ? snapcache.loadData(meta) : null;
-		data?.catch(() => {});
-
-		const manifest = await loadManifest(new URL("manifest.json", imageNet).href);
+		const appBase = import.meta.env.BASE_URL;
+		const metaP = cacheMode ? snapcache.loadMeta() : Promise.resolve(null);
+		const manifestUrl = new URL("manifest.json", imageNet).href;
+		const manifest = await loadManifest(manifestUrl);
+		const diskUrls = [distroNet, imageNet];
 		// After damaged bytes (bust), the network only.
-		const disks = await resolveDisks([["alpine.erofs", distroNet], ["slidev.erofs", imageNet]], manifest, !bust);
-		const [distroDisk, imageDisk] = disks as [Disk, Disk];
-		const want = disks.map((d) => d.want);
+		let disks = await resolveDisks(diskUrls, manifest, manifestUrl, !bust);
+		// Images that no deployment has used for a while (diskcache.ts): never this manifest's.
+		void diskcache.prune(Object.values(manifest ?? {}).flatMap((e) => e.sha256 ? [e.sha256] : []))
+			.then((gone) => { if (gone.length) hostLog(`[guest] dropped ${gone.length} unused image${gone.length > 1 ? "s" : ""} from the browser's cache`); });
 		if (disks.some((d) => d.cached)) hostLog(`[guest] disk images from the browser's cache: ${disks.filter((d) => d.cached).map((d) => d.name).join(", ")}`);
-		const prefetch = opts.prefetchImage !== false && imageDisk.size ? { prefetch: imageDisk.size } : {};
-		const common: CreateKernelOptions = {
-			cpus,
-			distro: distroDisk.url,
-			disks: [{ kind: "http", url: imageDisk.url, readOnly: true, ...prefetch }],
-			vsock: true,
-			onOutput: (b) => log(consoleText.decode(b, { stream: true })),
-			log: hostLog,
+		const common = (ds: Disk[]): CreateKernelOptions => {
+			const img = ds[1]!;
+			const prefetch = opts.prefetchImage !== false && img.size ? { prefetch: img.size } : {};
+			return {
+				cpus,
+				distro: ds[0]!.url,
+				disks: [{ kind: "http", url: img.url, readOnly: true, ...prefetch }],
+				vsock: true,
+				onOutput: (b) => log(consoleText.decode(b, { stream: true })),
+				log: hostLog,
+			};
 		};
 		const diskIds = disks.map((d) => d.id);
 
 		// ---- booting: a saved guest, else a fresh one ----
+		// Whether the saved guest fits is settled from its meta first: its data (hundreds of MiB) is read
+		// only for a restore.
+		const meta = await metaP;
 		let kernel: WorkerKernel | null = null;
 		let restored = false;
-		const usable = likely && meta.disks.join("\n") === diskIds.join("\n");
-		if (meta && !usable) { hostLog("[guest] the saved guest is for other images or settings: booting fresh"); await snapcache.drop(); }
+		const usable = meta && meta.format === SNAP_FORMAT && meta.appBase === appBase && meta.cpus === cpus && meta.memoryMiB === memoryMiB &&
+			meta.port === port && meta.disks.join("\n") === diskIds.join("\n");
+		if (meta && !usable) {
+			// Another deployment's (another base) is left alone unless this one saves over it.
+			hostLog(meta.appBase !== appBase && meta.format === SNAP_FORMAT
+				? `[guest] the saved guest belongs to the app at ${meta.appBase}: booting fresh`
+				: "[guest] the saved guest is for other images or settings: booting fresh");
+			if (meta.appBase === appBase || meta.format !== SNAP_FORMAT) await snapcache.drop();
+		}
 		if (usable && !(await lockFree(meta.vmId))) hostLog("[guest] the saved guest runs in another tab: booting fresh");
-		else if (usable && data) {
+		else if (usable) {
 			try {
+				const tr = performance.now();
 				set("booting", `Restoring the saved guest (${mib(meta.bytes)})`);
-				const snap = decodeSnapshot(await data); // size and digest checked
+				const snap = decodeSnapshot(await snapcache.loadData(meta)); // size and digest checked
 				const tl = performance.now();
 				rebaseDisks(snap, disks);
 				// transferRestore: the snapshot's memory goes to the worker without a copy (it is used once).
-				kernel = await createKernel({ ...common, worker: true, restore: snap, transferRestore: true }) as WorkerKernel;
+				kernel = await createKernel({ ...common(disks), worker: true, restore: snap, transferRestore: true }) as WorkerKernel;
 				vmId = meta.vmId;
 				restored = true;
-				hostLog(`[guest] restored the guest saved ${new Date(meta.savedAt).toLocaleString()} in ${Math.round(performance.now() - tr)} ms (read ${Math.round(tl - tr)} ms, restore ${Math.round(performance.now() - tl)} ms)`);
+				hostLog(`[guest] restored the guest saved ${new Date(meta.savedAt).toLocaleString()} in ${Math.round(performance.now() - tr)} ms (read + check ${Math.round(tl - tr)} ms, restore ${Math.round(performance.now() - tl)} ms)`);
 			} catch (e) {
 				hostLog(`[guest] could not restore the saved guest (${(e as Error)?.message ?? e}): booting fresh`);
 				await snapcache.drop();
 				kernel = null;
 			}
 		}
-		// A fresh guest gets a new vmId: the preview responses cached for another are of no use.
-		if (!kernel) await diskcache.clearPreviewCache();
+		// A fresh guest gets a new vmId: drop the preview responses cached for guests that no tab runs.
+		if (!kernel) void diskcache.prunePreviewCache([vmId, ...(meta && meta.vmId !== vmId ? [meta.vmId] : [])]);
 		if (!kernel) {
 			set("booting", "Downloading the kernel", { progress: 0 });
 			const onProgress = (p: BootProgress) => {
@@ -403,8 +429,19 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 				else if (p.stage === "memory") hostLog(`[guest] ${p.mib} MiB of memory${p.failures.length ? ` (${p.requestedMiB} MiB failed)` : ""}`);
 				else if (p.stage === "start") set("booting", "Starting Linux");
 			};
-			kernel = await createKernel({ ...common, worker: true as const, memoryMiB, memoryFallbackMiB: [1536, 1024], onProgress });
+			const fresh = () => createKernel({ ...common(disks), worker: true as const, memoryMiB, memoryFallbackMiB: [1536, 1024], onProgress });
+			try {
+				kernel = await fresh();
+			} catch (e) {
+				// The worker that served the cached images may have changed since the probe (an update):
+				// the network URLs then, once.
+				if (stopped || !disks.some((d) => d.cached)) throw e;
+				hostLog(`[guest] the kernel could not start on the browser's cached images (${(e as Error)?.message ?? e}): reading them from the network`);
+				disks = await resolveDisks(diskUrls, manifest, manifestUrl, false);
+				kernel = await fresh();
+			}
 		}
+		const want = disks.map((d) => d.want);
 		if (stopped) { await kernel.stop().catch(() => {}); throw new Error("stopped"); }
 		vm = kernel;
 		const k = kernel;
@@ -482,9 +519,13 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		await sw;
 		set("ready", restored ? "Slidev is running (resumed)" : "Slidev is running");
 		hostLog(`[guest] ready in ${status.elapsedMs} ms: ${base()}`);
-		const saved = cacheMode && !restored ? saveWhenWarm(k, { format: SNAP_FORMAT, disks: diskIds, cpus, memoryMiB, vmId, port, savedAt: 0, bytes: 0, digest: "" }) : Promise.resolve();
+		const saved = cacheMode && !restored ? saveWhenWarm(k, { format: SNAP_FORMAT, disks: disks.map((d) => d.id), cpus, memoryMiB, appBase, vmId, port, savedAt: 0, bytes: 0, digest: "" }) : Promise.resolve();
 		// Then keep the images the kernel read from the network in the disk cache, for the next start.
 		void saved.then(() => cacheDisks(k, disks));
+		// While this guest runs, its cached images count as in use, so that no other deployment prunes them.
+		const shas = disks.flatMap((d) => d.sha ? [d.sha] : []);
+		clearInterval(touchTimer);
+		touchTimer = setInterval(() => { if (vm === k) diskcache.touch(shas); else clearInterval(touchTimer); }, 3600_000);
 	}
 
 	/** Whether no tab holds this vmId's lock (preview-ws.ts holds it while a guest serves it). */
@@ -522,10 +563,12 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		}
 	}
 
-	/** Store the images read from the network in the disk cache (their SHA-256 checked), and drop older ones. */
+	/**
+	 * Store the images read from the network in the disk cache (their SHA-256
+	 * checked). Nothing is dropped here: diskcache.prune() runs at boot.
+	 */
 	async function cacheDisks(k: WorkerKernel, disks: Disk[]) {
-		const shas = disks.flatMap((d) => d.sha ? [d.sha] : []);
-		if (shas.length < disks.length) return; // an image the manifest does not describe: leave the cache as it is
+		if (disks.some((d) => !d.sha)) return; // an image the manifest does not describe: leave the cache as it is
 		for (const d of disks) {
 			if (d.cached || vm !== k || stopped) continue;
 			try {
@@ -536,10 +579,10 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 				hostLog(`[guest] could not keep ${d.name} in the browser's cache (${(e as Error)?.message ?? e})`);
 			}
 		}
-		await diskcache.keepOnly(shas);
 	}
 
 	async function teardown() {
+		clearInterval(touchTimer);
 		mounted = false;
 		const k = vm;
 		vm = null;

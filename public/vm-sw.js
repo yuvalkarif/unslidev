@@ -39,8 +39,12 @@
 // relay for most of the preview's modules. A response synthesized here never
 // reaches the HTTP cache, so without this every module went through the
 // guest again. Nothing else is cached: not documents, not slides.md, not
-// Slidev's or Vite's own virtual modules, whose content follows edits. The
-// page drops the cache when it boots a fresh guest (src/guest/diskcache.ts).
+// Slidev's or Vite's own virtual modules, whose content follows edits. Each
+// entry is stored with its request and keeps the guest's Vary, so the Cache
+// API matches only a request with the same values of those headers. When a
+// page boots a fresh guest it drops the entries of vmIds that no tab runs
+// any more, and keeps those of other tabs' guests and of the saved guest
+// (src/guest/diskcache.ts, prunePreviewCache()).
 //
 // A plain script, not a module, and not part of the TypeScript build, so
 // that every engine with service workers runs it as it is.
@@ -140,7 +144,7 @@ async function relay(event, vmId, port, path) {
 	const cacheable = req.method === "GET" && req.mode !== "navigate" && !req.headers.has("range") &&
 		path.startsWith(`${prefix}/`) && new URL(req.url).pathname.startsWith(`${prefix}/`) && !LIVE.test(path.slice(prefix.length).split("?")[0]);
 	if (cacheable) {
-		const hit = await caches.open(VM_CACHE).then((c) => c.match(req.url)).catch(() => undefined);
+		const hit = await caches.open(VM_CACHE).then((c) => c.match(req)).catch(() => undefined);
 		if (hit) return hit;
 	}
 	const body = req.method === "GET" || req.method === "HEAD" ? null : await req.arrayBuffer();
@@ -217,12 +221,11 @@ async function relay(event, vmId, port, path) {
 			let res;
 			try { res = new Response(stream, { status: d.status, statusText: d.statusText, headers }); }
 			catch { res = new Response(stream, { status: d.status, headers }); } // a reason phrase the browser refuses
-			if (stream && cacheable && d.status === 200 && /\bimmutable\b/i.test(headers.get("cache-control") ?? "")) {
+			// Vary: * never matches, so it is not cached; another Vary is matched against the stored request.
+			if (stream && cacheable && d.status === 200 && /\bimmutable\b/i.test(headers.get("cache-control") ?? "") && !/(^|,)\s*\*\s*(,|$)/.test(headers.get("vary") ?? "")) {
 				const copy = res.clone();
-				const h = new Headers(copy.headers);
-				h.delete("vary");
 				event.waitUntil(caches.open(VM_CACHE)
-					.then((c) => c.put(req.url, new Response(copy.body, { status: 200, statusText: copy.statusText, headers: h })))
+					.then((c) => c.put(req, new Response(copy.body, { status: 200, statusText: copy.statusText, headers: copy.headers })))
 					.catch(() => {}));
 			}
 			settle(res);
