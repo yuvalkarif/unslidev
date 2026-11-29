@@ -438,3 +438,121 @@ describe("round trips", () => {
 		expect(odd.slice(c.to)).toContain("--- \nlayout: x\n---  \n# C\n----\n# D\n---\n");
 	});
 });
+
+describe("structural edits keep frontmatter valid", () => {
+	it("splits a flow-style headmatter by key", () => {
+		const text = md("---", "{theme: default, layout: image, image: /one.png}", "---", "# One", "", "---", "", "# Two", "");
+		const r = moveSlide(text, 0, 1);
+		const [first, second] = parseSlides(r.text);
+		expect(first.frontmatter).toEqual({ theme: "default" });
+		expect(second.frontmatter).toEqual({ layout: "image", image: "/one.png" });
+		expect(titles(r.text)).toEqual(["Two", "One"]);
+	});
+
+	it("classifies a quoted key by its name", () => {
+		const text = md("---", "theme: seriph", '"layout": cover', "---", "# One", "", "---", "", "# Two", "");
+		const r = moveSlide(text, 0, 1);
+		const [first, second] = parseSlides(r.text);
+		expect(first.frontmatter).toEqual({ theme: "seriph" });
+		expect(second.frontmatter).toEqual({ layout: "cover" });
+	});
+
+	it("refuses to split an anchor from its alias and leaves the text alone", () => {
+		const text = md("---", "fonts: &f", "  sans: Inter", "class: *f", "---", "# One", "", "---", "", "# Two", "");
+		expect(() => moveSlide(text, 0, 1)).toThrow(/alias/);
+		expect(() => duplicateSlide(text, 0)).toThrow(/alias/);
+		// Ops that leave the first slide in place don't need to split it.
+		expect(titles(insertSlide(text, 1).text)).toEqual(["One", "Two", "New slide"]);
+	});
+
+	it("refuses structural ops while a frontmatter block is unclosed", () => {
+		const text = md("---", "title: Deck", "# One");
+		for (const op of [() => insertSlide(text, 0), () => duplicateSlide(text, 0), () => deleteSlide(text, 0), () => setFrontmatter(text, 0, "theme", "x")])
+			expect(op).toThrow(/closing "---"/);
+	});
+});
+
+describe("deck defaults on the first slide", () => {
+	const text = md("---", "transition: fade", "---", "# One", "", "---", "transition: slide-left", "---", "", "# Two", "");
+
+	it("refuses to move a slide to the top when it would overwrite a deck setting", () => {
+		expect(() => moveSlide(text, 1, 0)).toThrow(/transition: fade.*transition: slide-left/);
+		expect(() => deleteSlide(text, 0)).toThrow(/transition/);
+	});
+
+	it("allows the move when both values agree", () => {
+		const same = text.replace("slide-left", "fade");
+		const r = moveSlide(same, 1, 0);
+		expect(parseSlides(r.text)[0].frontmatter).toEqual({ transition: "fade" });
+		expect(titles(r.text)).toEqual(["Two", "One"]);
+	});
+});
+
+describe("block frontmatter", () => {
+	const text = md("# One", "", "---", "", "```yaml", "layout: cover", "hide: true", "```", "", "# Two", "", "---", "", "# Three", "");
+
+	it("reads a ```yaml block as the slide's frontmatter", () => {
+		const s = parseSlides(text);
+		expect(s[1].layout).toBe("cover");
+		expect(s[1].hidden).toBe(true);
+		expect(s[1].title).toBe("Two");
+		expect(s.map((x) => x.no)).toEqual([1, null, 2]);
+		expect(s[1].fencedFrontmatter).toEqual([4, 7]);
+		expect(getFrontmatter(text, 1)).toEqual({ layout: "cover", hide: true });
+	});
+
+	it("edits the block in place instead of adding a --- block", () => {
+		const r = setFrontmatter(text, 1, "layout", "center");
+		expect(r.text).toBe(text.replace("layout: cover", "layout: center"));
+		const shown = toggleHidden(text, 1);
+		expect(shown.text).toContain("```yaml\nlayout: cover\n```");
+		expect(parseSlides(shown.text)[1].no).toBe(2);
+		// Emptied, the block goes and the slide keeps its text.
+		const empty = setFrontmatterMany(text, 1, { layout: null, hide: null });
+		expect(empty.text).toBe(md("# One", "", "---", "", "# Two", "", "---", "", "# Three", ""));
+	});
+
+	it("moves a slide with block frontmatter", () => {
+		const r = moveSlide(text, 1, 2);
+		expect(parseSlides(r.text).map((s) => [s.title, s.layout])).toEqual([
+			["One", undefined],
+			["Three", undefined],
+			["Two", "cover"],
+		]);
+	});
+});
+
+describe("frontmatter edits by key", () => {
+	it("edits and clears a quoted key after another entry", () => {
+		const text = md("# A", "", "---", "layout: cover", '"clicks": 1', "---", "", "# B", "");
+		const set = setFrontmatter(text, 1, "clicks", 3);
+		expect(getFrontmatter(set.text, 1)).toEqual({ layout: "cover", clicks: 3 });
+		const cleared = setFrontmatter(text, 1, "clicks", null);
+		expect(getFrontmatter(cleared.text, 1)).toEqual({ layout: "cover" });
+	});
+
+	it("refuses a nested edit under an alias instead of replacing the map", () => {
+		const text = md("---", "base: &x", "  sans: Inter", "fonts: *x", "---", "# A", "");
+		expect(() => setHeadmatter(text, "fonts.sans", "Roboto")).toThrow(/alias/);
+		expect(() => setHeadmatter(text, "fonts.sans", null)).toThrow(/alias/);
+	});
+});
+
+describe("block frontmatter on the new first slide", () => {
+	it("folds it into the deck's headmatter, where Slidev would read it as code", () => {
+		const text = md("---", "theme: seriph", "---", "# One", "", "---", "", "```yaml", "layout: cover", "```", "", "# Two", "");
+		const r = moveSlide(text, 1, 0);
+		const [first, second] = parseSlides(r.text);
+		expect(first.frontmatter).toEqual({ theme: "seriph", layout: "cover" });
+		expect(first.title).toBe("Two");
+		expect(r.text).not.toContain("```yaml");
+		expect(second.title).toBe("One");
+	});
+
+	it("refuses to move a first slide whose headmatter is a ```yaml block", () => {
+		const text = md("```yaml", "theme: seriph", "```", "", "# One", "", "---", "", "# Two", "");
+		expect(parseSlides(text)[0].frontmatter).toEqual({ theme: "seriph" });
+		expect(() => moveSlide(text, 0, 1)).toThrow(/yaml/);
+		expect(titles(insertSlide(text, 1).text)).toEqual(["One", "Two", "New slide"]);
+	});
+});

@@ -70,8 +70,12 @@ export function newSlideFor(layout: string): NewSlide {
 
 export const TRANSITIONS = ["fade", "fade-out", "slide-left", "slide-right", "slide-up", "slide-down", "view-transition", "none"] as const;
 
-/** Themes the image may carry; public/images/manifest.json `themes` overrides this. */
-export const FALLBACK_THEMES = ["default", "seriph", "apricot", "bricks", "shibainu"];
+/**
+ * Before the manifest answers, or without one: only the theme every Slidev
+ * install has. The others come from public/images/manifest.json `themes`, the
+ * list the image was built with.
+ */
+export const FALLBACK_THEMES = ["default"];
 
 let themes: Promise<string[]> | undefined;
 /** The themes baked into the Slidev image, from its manifest when it lists them. */
@@ -84,7 +88,7 @@ export function loadThemes(): Promise<string[]> {
 			const list = Array.isArray(m.themes) ? m.themes.filter((t): t is string => typeof t === "string") : [];
 			if (list.length) return [...new Set(["default", ...list.map((t) => t.replace(/^(@slidev\/)?theme-/, ""))])];
 		} catch {
-			/* no manifest (mock, dev without an image): use the known list */
+			/* no manifest (mock, dev without an image): only the default theme */
 		}
 		return FALLBACK_THEMES;
 	})();
@@ -98,4 +102,30 @@ export function loadThemes(): Promise<string[]> {
  */
 export function layoutsModuleUrl(previewUrl: string, pageHref: string): string {
 	return new globalThis.URL("@slidev/layouts", new globalThis.URL(previewUrl, pageHref)).href;
+}
+
+/**
+ * Layout names from the source of Slidev's `/@slidev/layouts` module. Slidev
+ * 53.1.0 generates it as `import __layout_<name> from "…"` lines and
+ * `export default { "<name>": __layout_<name>, … }`. Names like `iframe-left`
+ * make `__layout_iframe-left` an invalid identifier, so the module can't be
+ * imported (SyntaxError); its text still lists every layout.
+ */
+export function layoutNamesFromModule(source: string): string[] {
+	const names = [...source.matchAll(/^\s*"((?:[^"\\\n]|\\.)+)"\s*:\s*__layout_/gm)].map((m) => m[1]);
+	return [...new Set(names)];
+}
+
+/**
+ * The colour scheme the deck forces, or null when it follows the viewer.
+ * `reported` is Slidev's resolved `configs.colorSchema` from the preview, when
+ * it can be read; otherwise the headmatter is resolved as Slidev does
+ * (resolveConfig in @slidev/parser: `{ ...headmatter.config, ...headmatter }`).
+ * A theme can force a scheme too, which only the preview knows.
+ */
+export function forcedColorSchema(headmatter: Record<string, unknown>, reported?: unknown): "light" | "dark" | null {
+	const pick = (v: unknown) => (v === "light" || v === "dark" ? v : null);
+	if (typeof reported === "string") return pick(reported);
+	const config = headmatter.config && typeof headmatter.config === "object" ? (headmatter.config as Record<string, unknown>) : {};
+	return pick(headmatter.colorSchema ?? config.colorSchema);
 }

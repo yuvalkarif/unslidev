@@ -4,8 +4,8 @@
 // the new text plus the 0-based line to put the cursor on. `toChange` turns the
 // result into one minimal replacement, so the editor applies it as a single
 // undoable transaction and unchanged text keeps its position.
-import { isMap, isScalar, parseDocument, type Document } from "yaml";
-import { isHidden, parseFrontmatter, parseSlides } from "./slides.ts";
+import { isAlias, isCollection, isMap, isNode, isPair, isScalar, parseDocument, type Document, type Pair, type YAMLMap } from "yaml";
+import { isHidden, parseSlides, yamlFence } from "./slides.ts";
 
 export { isHidden };
 
@@ -96,17 +96,11 @@ const DECK_KEY_SET = new Set<string>(DECK_KEYS);
 
 // ------------------------------------------------------------------ the model
 
-/** One top-level YAML entry: `key: …` and the indented or continuation lines under it. */
-interface Entry {
-	key: string | null;
-	lines: string[];
-}
-
 interface Block {
 	/** The raw line that opens the slide ("---", "----", …), or null for a first slide without headmatter. */
 	sep: string | null;
-	/** Frontmatter entries, or null when the slide has no frontmatter block. */
-	fm: Entry[] | null;
+	/** The YAML lines between the frontmatter's "---" lines, or null when the slide has no "---" frontmatter block. */
+	fm: string[] | null;
 	/** The raw closing "---" of the frontmatter, or null when it was never closed. */
 	close: string | null;
 	content: string[];
@@ -123,21 +117,8 @@ interface Doc {
 	trailing: boolean;
 }
 
-const RE_KEY = /^([A-Za-z_][\w-]*)\s*:/;
-
-function entriesOf(lines: string[]): Entry[] {
-	const out: Entry[] = [];
-	for (const line of lines) {
-		const m = RE_KEY.exec(line);
-		if (m) out.push({ key: m[1], lines: [line] });
-		else if (out.length) out.at(-1)!.lines.push(line);
-		else out.push({ key: null, lines: [line] });
-	}
-	return out;
-}
-
 function parse(text: string): Doc {
-	const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
+	const bom = text.startsWith("﻿") ? "﻿" : "";
 	const body = text.slice(bom.length);
 	const eol = body.includes("\r\n") ? "\r\n" : "\n";
 	const lines = body.split(/\r?\n/);
@@ -155,7 +136,7 @@ function parse(text: string): Doc {
 			const fmEnd = closed ? b : Math.min(b + 1, n);
 			return {
 				sep: lines[a],
-				fm: entriesOf(lines.slice(a + 1, fmEnd)),
+				fm: lines.slice(a + 1, fmEnd),
 				close: closed ? lines[b] : null,
 				lead: a > start ? lines.slice(start, a) : undefined,
 				content: lines.slice(closed ? b + 1 : fmEnd, Math.max(end, fmEnd)),
@@ -170,7 +151,7 @@ function parse(text: string): Doc {
 function blockLines(b: Block, first: boolean): string[] {
 	if (b.fm) {
 		const lead = first ? (b.lead ?? []) : [];
-		return [...lead, b.sep ?? "---", ...b.fm.flatMap((e) => e.lines), ...(b.close !== null ? [b.close] : []), ...b.content];
+		return [...lead, b.sep ?? "---", ...b.fm, ...(b.close !== null ? [b.close] : []), ...b.content];
 	}
 	if (b.sep === null) return b.content;
 	// "---" followed by a non-blank line would open a frontmatter block.
@@ -205,40 +186,218 @@ function result(doc: Doc, index: number): OpResult {
 }
 
 function clone(b: Block): Block {
-	return { ...b, fm: b.fm?.map((e) => ({ ...e, lines: [...e.lines] })) ?? null, content: [...b.content] };
+	return { ...b, fm: b.fm ? [...b.fm] : null, content: [...b.content] };
+}
+
+function check(doc: Doc, index: number) {
+	if (!Number.isInteger(index) || index < 0 || index >= doc.blocks.length) throw new RangeError(`no slide ${index}`);
+}
+
+/**
+ * A "---" with no closing "---" makes Slidev read the rest of slides.md as
+ * YAML. Adding a slide after it would close it in the wrong place and swallow
+ * the slide's text, so slide ops wait until it's closed.
+ */
+function assertClosed(doc: Doc, index?: number) {
+	const i = index ?? doc.blocks.findIndex((b) => b.fm && b.close === null);
+	if (i >= 0 && doc.blocks[i].fm && doc.blocks[i].close === null)
+		throw new Error(`Slide ${i + 1}'s frontmatter has no closing "---", so Slidev reads the rest of slides.md as its YAML. Close it first.`);
+}
+
+// ------------------------------------------------------------------ YAML
+
+function parseYaml(lines: string[], what: string): Document {
+	const doc: Document = parseDocument(lines.join("\n"));
+	if (doc.errors.length) throw new Error(`${what} isn't valid YAML: ${doc.errors[0].message.split("\n")[0]}`);
+	if (doc.contents === null) doc.contents = doc.createNode({});
+	if (!isMap(doc.contents)) throw new Error(`${what} isn't a YAML map`);
+	return doc;
+}
+
+function yamlLines(doc: Document): string[] {
+	if (!isMap(doc.contents) || !doc.contents.items.length) return [];
+	return doc.toString({ lineWidth: 0 }).replace(/\n$/, "").split("\n");
+}
+
+const itemsOf = (doc: Document) => (doc.contents as YAMLMap<unknown, unknown>).items as Pair<unknown, unknown>[];
+
+/** A top-level key's name from its parsed node, so `"theme"` and `theme` are the same key. */
+function keyName(p: Pair<unknown, unknown>): string | null {
+	return isScalar(p.key) && (typeof p.key.value === "string" || typeof p.key.value === "number") ? String(p.key.value) : null;
+}
+
+/** Anchors defined and aliases used under a node. */
+function refs(node: unknown, out: { anchors: Set<string>; aliases: Set<string> }) {
+	if (!node || typeof node !== "object") return;
+	if (isAlias(node)) {
+		out.aliases.add(node.source);
+		return;
+	}
+	if (isPair(node)) {
+		refs(node.key, out);
+		refs(node.value, out);
+		return;
+	}
+	if (isNode(node) && node.anchor) out.anchors.add(node.anchor);
+	if (isCollection(node)) for (const item of node.items) refs(item, out);
+}
+
+function refsOf(pairs: Pair<unknown, unknown>[]) {
+	const out = { anchors: new Set<string>(), aliases: new Set<string>() };
+	for (const p of pairs) refs(p, out);
+	return out;
+}
+
+const ALIAS_SPLIT = "The deck's headmatter uses a YAML alias across deck settings and the first slide's own keys, so it can't be split. Write the value out in place of the alias first.";
+
+/**
+ * Split the headmatter into the deck's settings and the first slide's own keys,
+ * classifying each key by its parsed name and rebuilding both halves from the
+ * Document, so flow maps, quoted keys and comments survive.
+ */
+function splitYaml(lines: string[]): { deck: string[]; own: string[] } {
+	const doc = parseYaml(lines, "The deck's headmatter");
+	const isDeck = (p: Pair<unknown, unknown>) => {
+		const k = keyName(p);
+		return k === null || DECK_KEY_SET.has(k);
+	};
+	const items = itemsOf(doc);
+	const deck = refsOf(items.filter(isDeck));
+	const own = refsOf(items.filter((p) => !isDeck(p)));
+	if ([...deck.aliases].some((a) => !deck.anchors.has(a)) || [...own.aliases].some((a) => !own.anchors.has(a))) throw new Error(ALIAS_SPLIT);
+	const part = (keep: boolean) => {
+		const c = doc.clone();
+		(c.contents as YAMLMap).items = itemsOf(c).filter((p) => isDeck(p) === keep);
+		if (!keep) c.commentBefore = c.comment = null;
+		return yamlLines(c);
+	};
+	return { deck: part(true), own: part(false) };
+}
+
+const show = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
+
+/**
+ * The headmatter of a slide that becomes first: the deck's settings followed by
+ * its own keys. A key both set with different values would lose one of them,
+ * so the op is refused instead.
+ */
+function mergeYaml(deck: string[], own: string[]): string[] {
+	if (!deck.length) return own;
+	if (!own.length) return deck;
+	const d = parseYaml(deck, "The deck's headmatter");
+	const o = parseYaml(own, "The new first slide's frontmatter");
+	const dj = (d.toJS() ?? {}) as Record<string, unknown>;
+	const oj = (o.toJS() ?? {}) as Record<string, unknown>;
+	const kept: Pair<unknown, unknown>[] = [];
+	for (const p of itemsOf(o)) {
+		const k = keyName(p);
+		if (k !== null && k in dj) {
+			if (JSON.stringify(dj[k]) === JSON.stringify(oj[k])) continue;
+			throw new Error(
+				`The deck sets ${k}: ${show(dj[k])} and the slide that would become first sets ${k}: ${show(oj[k])}. ` +
+					"Both live in the first slide's headmatter, so one would be lost. Change or remove one of them first.",
+			);
+		}
+		kept.push(p);
+	}
+	const da = refsOf(itemsOf(d)).anchors;
+	const or = refsOf(kept);
+	if ([...or.anchors].some((a) => da.has(a)) || [...or.aliases].some((a) => !or.anchors.has(a))) throw new Error(ALIAS_SPLIT);
+	itemsOf(d).push(...kept);
+	return yamlLines(d);
+}
+
+/**
+ * Refuse a result Slidev would read differently: a different number of slides,
+ * or a frontmatter block, new or rebuilt, that isn't valid YAML any more
+ * (including an alias whose anchor was left behind). Blocks the document
+ * already had, byte for byte, are left to the user.
+ */
+function validate(before: Doc, r: OpResult): OpResult {
+	const known = new Set(before.blocks.flatMap((b) => (b.fm ? [b.fm.join("\n")] : [])));
+	const body = r.text.replace(/^﻿/, "");
+	const lines = body.split(/\r?\n/);
+	const slides = parseSlides(body);
+	if (r.from && slides.length !== r.from.length) throw new Error("The edit would change where slides.md splits into slides, so slides.md was left as it was.");
+	for (const s of slides) {
+		if (!s.frontmatterLines) continue;
+		const [a, b] = s.frontmatterLines;
+		const raw = lines.slice(a + 1, b).join("\n");
+		if (known.has(raw)) continue;
+		const doc = parseDocument(raw);
+		let ok = !doc.errors.length;
+		if (ok)
+			try {
+				doc.toJS();
+			} catch {
+				ok = false;
+			}
+		if (!ok) throw new Error(`The edit would leave slide ${s.index + 1}'s frontmatter as invalid YAML, so slides.md was left as it was.`);
+	}
+	return r;
+}
+
+// ------------------------------------------------------------------ the deck's headmatter
+
+interface Split {
+	slides: Block[];
+	/** The first slide as it was, in `slides`. */
+	head: Block;
+	/** The headmatter split into deck settings and the first slide's own keys, worked out on first use. */
+	parts(): { deck: string[]; own: string[] };
 }
 
 /**
  * The first block's headmatter holds both deck settings and the first slide's
- * own keys. Split it so a slide can move without taking the deck with it.
+ * own keys. While that slide stays first its block is kept as written; once it
+ * moves, is copied or removed, the headmatter is split so the deck's settings
+ * stay first.
  */
-function splitHead(doc: Doc): { deck: Entry[]; slides: Block[] } {
+function splitHead(doc: Doc): Split {
+	assertClosed(doc);
 	const slides = doc.blocks.map(clone);
 	const head = slides[0];
-	if (!head.fm) return { deck: [], slides };
-	const deck = head.fm.filter((e) => !e.key || DECK_KEY_SET.has(e.key));
-	const own = head.fm.filter((e) => e.key && !DECK_KEY_SET.has(e.key));
-	head.fm = own.length ? own : null;
-	head.sep = "---";
-	head.close = "---";
-	return { deck, slides };
+	let parts: { deck: string[]; own: string[] } | undefined;
+	return { slides, head, parts: () => (parts ??= head.fm ? splitYaml(head.fm) : { deck: [], own: [] }) };
 }
 
-/** Put the deck settings back on whichever slide is first now, and tidy the slides that moved. */
-function joinHead(doc: Doc, deck: Entry[], slides: Block[]): Doc {
+const RE_FENCE_OPEN = /^\s*```ya?ml\s*$/;
+const RE_FENCE_CLOSE = /^\s*```\s*$/;
+
+const FENCED_HEAD =
+	"The deck's headmatter is a ```yaml block on the first slide, which Slidev only reads there. Move it into a --- block first.";
+
+/** Put the deck settings on whichever slide is first now, and tidy the slides that moved. */
+function joinHead(doc: Doc, split: Split, blocks: Block[]): Doc {
 	const before = doc.blocks;
-	const blocks = slides;
+	const { head } = split;
 	const first = blocks[0];
-	const own = first.fm ?? [];
-	const keys = new Set(own.map((e) => e.key));
-	const fm = [...deck.filter((e) => !e.key || !keys.has(e.key)), ...own];
-	if (fm.length) {
-		first.fm = fm;
-		first.sep = "---";
-		first.close ??= "---";
-	} else {
-		first.fm = null;
-		first.sep = null;
+	if (first !== head) {
+		if (!head.fm && yamlFence(head.content)) throw new Error(FENCED_HEAD);
+		const { deck, own } = split.parts();
+		if (blocks.includes(head) && head.fm) {
+			head.fm = own.length ? own : null;
+			head.sep = "---";
+			head.close = "---";
+			head.lead = undefined;
+		}
+		// Below a "---" headmatter, Slidev reads a ```yaml block as code: fold it into the headmatter.
+		const fence = deck.length && !first.fm ? yamlFence(first.content) : null;
+		if (fence) {
+			if (!RE_FENCE_OPEN.test(first.content[fence.open]) || !RE_FENCE_CLOSE.test(first.content[fence.close]))
+				throw new Error("The slide that would become first keeps its frontmatter in a ```yaml block that shares its lines with other text. Edit it in slides.md first.");
+			first.fm = first.content.slice(fence.open + 1, fence.close);
+			first.content = first.content.slice(fence.close + 1);
+		}
+		const fm = mergeYaml(deck, first.fm ?? []);
+		if (fm.length) {
+			first.fm = fm;
+			first.sep = "---";
+			first.close ??= "---";
+		} else {
+			first.fm = null;
+			first.sep = null;
+		}
 	}
 	if (first.touched || blocks.length !== before.length || first.content.join("\n") !== before[0].content.join("\n")) {
 		// A first slide without headmatter starts with its text.
@@ -253,10 +412,6 @@ function joinHead(doc: Doc, deck: Entry[], slides: Block[]): Doc {
 	const last = blocks.at(-1)!;
 	if (last.content.join("\n") !== before.at(-1)!.content.join("\n")) last.touched = true;
 	return { ...doc, blocks };
-}
-
-function check(doc: Doc, index: number) {
-	if (!Number.isInteger(index) || index < 0 || index >= doc.blocks.length) throw new RangeError(`no slide ${index}`);
 }
 
 // ------------------------------------------------------------------ values
@@ -285,16 +440,20 @@ function prune(doc: Document, path: string[]) {
 }
 
 /**
- * Apply a patch to frontmatter lines through yaml's Document, so comments,
- * quoting and the keys around the edited ones stay as they were. A scalar that
- * keeps its type keeps its quoting style; one that changes type is replaced.
+ * Apply a patch to frontmatter lines through yaml's Document, by key, so
+ * comments, quoting and the keys around the edited ones stay as they were. A
+ * scalar that keeps its type keeps its quoting style; one that changes type is
+ * replaced. A nested edit under an alias is refused: it would either change the
+ * anchor's other uses or replace the shared map.
  */
-function patchYaml(lines: string[], patch: [string[], unknown][]): string[] {
-	const doc: Document = parseDocument(lines.join("\n"));
-	if (doc.errors.length) throw new Error(`The frontmatter isn't valid YAML: ${doc.errors[0].message.split("\n")[0]}`);
-	if (doc.contents === null) doc.contents = doc.createNode({});
-	if (!isMap(doc.contents)) throw new Error("The frontmatter isn't a YAML map");
+function patchYaml(lines: string[], patch: [string[], unknown][], what = "The frontmatter"): string[] {
+	const doc = parseYaml(lines, what);
 	for (const [path, value] of patch) {
+		for (let n = 1; n < path.length; n++) {
+			const parent = doc.getIn(path.slice(0, n), true);
+			if (isAlias(parent))
+				throw new Error(`${path.slice(0, n).join(".")} is a YAML alias (*${parent.source}), so ${path.join(".")} can't be changed here. Edit it in slides.md.`);
+		}
 		if (value === null || value === undefined) {
 			if (doc.hasIn(path)) doc.deleteIn(path);
 			prune(doc, path);
@@ -308,19 +467,17 @@ function patchYaml(lines: string[], patch: [string[], unknown][]): string[] {
 		if (isScalar(node) && typeof value !== "object" && typeof node.value === typeof value) node.value = value;
 		else doc.setIn(path, doc.createNode(value));
 	}
-	if (!isMap(doc.contents) || !doc.contents.items.length) return [];
-	return doc.toString({ lineWidth: 0 }).replace(/\n$/, "").split("\n");
+	return yamlLines(doc);
 }
 
-function entriesFor(values: Record<string, unknown>): Entry[] {
-	return entriesOf(patchYaml([], Object.entries(values).map(([k, v]) => [pathOf(k), v])));
+function yamlFor(values: Record<string, unknown>): string[] {
+	return patchYaml([], Object.entries(values).map(([k, v]) => [pathOf(k), v]));
 }
 
-/** Slide `index`'s frontmatter, parsed as YAML the way Slidev reads it. */
+/** Slide `index`'s frontmatter, parsed as YAML the way Slidev reads it, from a "---" block or a ```yaml block. */
 export function getFrontmatter(text: string, index: number): Record<string, unknown> {
-	const doc = parse(text);
-	check(doc, index);
-	return parseFrontmatter((doc.blocks[index].fm ?? []).flatMap((e) => e.lines).join("\n"));
+	check(parse(text), index);
+	return parseSlides(text.replace(/^﻿/, ""))[index].frontmatter;
 }
 
 // ------------------------------------------------------------------ ops
@@ -336,7 +493,7 @@ export interface NewSlide {
 const DEFAULT_CONTENT = "# New slide";
 
 function newBlock(spec: NewSlide = {}): Block {
-	const fm = entriesFor({ ...(spec.layout ? { layout: spec.layout } : {}), ...spec.frontmatter, ...(spec.layout ? { layout: spec.layout } : {}) });
+	const fm = yamlFor({ ...(spec.layout ? { layout: spec.layout } : {}), ...spec.frontmatter, ...(spec.layout ? { layout: spec.layout } : {}) });
 	const content = (spec.content ?? DEFAULT_CONTENT).replace(/\r\n/g, "\n").replace(/\n+$/, "").split("\n");
 	return { sep: "---", fm: fm.length ? fm : null, close: "---", content: ["", ...content, ""], touched: true };
 }
@@ -345,37 +502,48 @@ function newBlock(spec: NewSlide = {}): Block {
 export function insertSlide(text: string, index: number, spec: NewSlide = {}): OpResult {
 	const doc = parse(text);
 	if (index !== -1) check(doc, index);
-	const { deck, slides } = splitHead(doc);
+	const split = splitHead(doc);
+	const { slides } = split;
 	const at = index + 1;
 	slides.splice(at, 0, newBlock(spec));
 	const from: (number | null)[] = doc.blocks.map((_, i) => i);
 	from.splice(at, 0, null);
-	return { ...result(joinHead(doc, deck, slides), at), from };
+	return validate(doc, { ...result(joinHead(doc, split, slides), at), from });
 }
 
 /** Copy slide `index` right after itself. The first slide's deck settings stay with the deck. */
 export function duplicateSlide(text: string, index: number): OpResult {
 	const doc = parse(text);
 	check(doc, index);
-	const { deck, slides } = splitHead(doc);
-	const copy = { ...clone(slides[index]), lead: undefined, touched: true };
+	const split = splitHead(doc);
+	const { slides } = split;
+	const copy: Block = { ...clone(slides[index]), lead: undefined, touched: true };
+	if (index === 0) {
+		if (!copy.fm && yamlFence(copy.content)) throw new Error(FENCED_HEAD);
+		const own = split.parts().own;
+		copy.fm = own.length ? own : null;
+		copy.close = "---";
+		copy.sep = "---";
+	}
 	if (copy.sep === null) copy.sep = "---";
 	slides.splice(index + 1, 0, copy);
 	const from: (number | null)[] = doc.blocks.map((_, i) => i);
 	from.splice(index + 1, 0, null);
-	return { ...result(joinHead(doc, deck, slides), index + 1), from };
+	return validate(doc, { ...result(joinHead(doc, split, slides), index + 1), from });
 }
 
 /** Remove slide `index`. Removing the first slide keeps the deck's headmatter on the new first slide. */
 export function deleteSlide(text: string, index: number): OpResult {
 	const doc = parse(text);
 	check(doc, index);
-	const { deck, slides } = splitHead(doc);
-	if (slides.length === 1) return { ...result(joinHead(doc, deck, [{ sep: null, fm: null, close: null, content: [""] }]), 0), from: [null] };
+	const split = splitHead(doc);
+	const { slides } = split;
+	if (slides.length === 1)
+		return validate(doc, { ...result(joinHead(doc, split, [{ sep: null, fm: null, close: null, content: [""] }]), 0), from: [null] });
 	slides.splice(index, 1);
 	if (index === 0) slides[0].touched = true;
 	const from = doc.blocks.map((_, i) => i).filter((i) => i !== index);
-	return { ...result(joinHead(doc, deck, slides), Math.min(index, slides.length - 1)), from };
+	return validate(doc, { ...result(joinHead(doc, split, slides), Math.min(index, slides.length - 1)), from });
 }
 
 /** Move slide `from` to position `to` (both 0-based, `to` counted in the final order). */
@@ -395,9 +563,17 @@ export function reorderSlides(text: string, order: number[], focus = order[0]): 
 	const doc = parse(text);
 	if (order.length !== doc.blocks.length || new Set(order).size !== order.length || order.some((i) => doc.blocks[i] === undefined))
 		throw new RangeError("order must list every slide once");
-	const { deck, slides } = splitHead(doc);
-	const next = order.map((old, i) => (old === i ? slides[old] : { ...slides[old], lead: undefined, touched: true }));
-	return { ...result(joinHead(doc, deck, next), Math.max(0, order.indexOf(focus))), from: [...order] };
+	const split = splitHead(doc);
+	const { slides } = split;
+	const next = order.map((old, i) => {
+		if (old === i) return slides[old];
+		// Keep the object, so joinHead still knows the old first slide.
+		const b = slides[old];
+		b.lead = undefined;
+		b.touched = true;
+		return b;
+	});
+	return validate(doc, { ...result(joinHead(doc, split, next), Math.max(0, order.indexOf(focus))), from: [...order] });
 }
 
 /**
@@ -409,30 +585,41 @@ export function setFrontmatter(text: string, index: number, key: string, value: 
 	return setFrontmatterMany(text, index, { [key]: value });
 }
 
-/** Apply a patch to slide `index`'s frontmatter. Entries the patch doesn't touch keep their lines. */
+/**
+ * Apply a patch to slide `index`'s frontmatter, key by key through yaml's
+ * Document. A slide whose frontmatter is a ```yaml block gets that block
+ * edited in place.
+ */
 export function setFrontmatterMany(text: string, index: number, values: FmPatch): OpResult {
 	const patch = Object.entries(values).map(([k, v]) => [pathOf(k), v] as [string[], unknown]);
 	const doc = parse(text);
 	check(doc, index);
+	assertClosed(doc, index);
 	const b = clone(doc.blocks[index]);
-	const old = b.fm ?? [];
-	const touched = new Set(patch.map(([path]) => path[0]));
-	const kept = new Map(old.filter((e) => e.key && !touched.has(e.key)).map((e) => [e.key, e]));
-	// yaml reprints the whole map; keep the original lines of every entry the patch left alone.
-	const fm = entriesOf(patchYaml(old.flatMap((e) => e.lines), patch)).map((e) => (e.key && kept.get(e.key)) || e);
-	if (fm.length) {
-		if (!b.fm) b.close = "---";
-		b.fm = fm;
-		if (b.sep === null || b.sep.trimEnd() !== "---") b.sep = "---";
-	} else if (b.fm) {
-		b.fm = null;
-		b.close = null;
-		b.sep = index === 0 ? null : "---";
-		if (index === 0) b.lead = undefined;
+	const what = index === 0 ? "The deck's headmatter" : `Slide ${index + 1}'s frontmatter`;
+	const fence = b.fm ? null : yamlFence(b.content);
+	if (fence) {
+		if (!RE_FENCE_OPEN.test(b.content[fence.open]) || !RE_FENCE_CLOSE.test(b.content[fence.close]))
+			throw new Error(`${what} is a \`\`\`yaml block that shares its lines with other text. Edit it in slides.md.`);
+		const lines = patchYaml(b.content.slice(fence.open + 1, fence.close), patch, what);
+		if (lines.length) b.content.splice(fence.open + 1, fence.close - fence.open - 1, ...lines);
+		else b.content.splice(fence.open, fence.close - fence.open + 1 + (b.content[fence.close + 1]?.trim() === "" ? 1 : 0));
+	} else {
+		const fm = patchYaml(b.fm ?? [], patch, what);
+		if (fm.length) {
+			if (!b.fm) b.close = "---";
+			b.fm = fm;
+			if (b.sep === null || b.sep.trimEnd() !== "---") b.sep = "---";
+		} else if (b.fm) {
+			b.fm = null;
+			b.close = null;
+			b.sep = index === 0 ? null : "---";
+			if (index === 0) b.lead = undefined;
+		}
 	}
 	const blocks = [...doc.blocks];
 	blocks[index] = b;
-	return result({ ...doc, blocks }, index);
+	return validate(doc, result({ ...doc, blocks }, index));
 }
 
 /** Set or remove a key of the deck's headmatter (the first slide's frontmatter block). */

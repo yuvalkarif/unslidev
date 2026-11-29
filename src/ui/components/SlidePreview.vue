@@ -12,7 +12,7 @@
 // and are retried until they land or PENDING_MS passes.
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { SlidevGuest } from "../../guest/types.ts";
-import { layoutsModuleUrl } from "../layouts.ts";
+import { layoutNamesFromModule, layoutsModuleUrl } from "../layouts.ts";
 
 const props = defineProps<{ guest: SlidevGuest | null; ready: boolean }>();
 const emit = defineEmits<{ slide: [no: number]; clicks: [state: ClickState] }>();
@@ -22,6 +22,8 @@ export interface ClickState {
 	/** Clicks on the current slide, when the deck reports them. */
 	total: number | null;
 	dark: boolean | null;
+	/** Slidev's resolved `configs.colorSchema` ("auto", "light" or "dark"), or null when the preview doesn't expose it. */
+	scheme?: string | null;
 }
 
 const PENDING_MS = 15_000;
@@ -122,6 +124,15 @@ function onLoad() {
 	if (pending) navigate(pending.no, true);
 }
 
+/** Slidev's resolved colour scheme, from the dev build's `window.__slidev__.configs`. */
+function frameScheme(): string | null {
+	try {
+		const v = (frame.value?.contentWindow as (Window & { __slidev__?: { configs?: { colorSchema?: unknown } } }) | null)?.__slidev__?.configs?.colorSchema;
+		return typeof v === "string" ? v : null;
+	} catch {
+		return null;
+	}
+}
 function frameDark(): boolean | null {
 	try {
 		const el = frame.value?.contentDocument?.documentElement;
@@ -135,7 +146,7 @@ function reportClicks(fromMessage?: number) {
 	const nav = slidevNav();
 	const clicks = typeof nav?.clicks === "number" ? nav.clicks : (fromMessage ?? lastClicks);
 	lastClicks = clicks;
-	emit("clicks", { clicks, total: typeof nav?.clicksTotal === "number" ? nav.clicksTotal : null, dark: frameDark() });
+	emit("clicks", { clicks, total: typeof nav?.clicksTotal === "number" ? nav.clicksTotal : null, dark: frameDark(), scheme: frameScheme() });
 }
 
 function step(dir: "next" | "prev") {
@@ -145,16 +156,21 @@ function step(dir: "next" | "prev") {
 	setTimeout(() => reportClicks(), 80);
 }
 
-/** Layout names the deck's dev server knows (built-in, theme and local), read from Slidev's own module. */
+/**
+ * Layout names the deck's dev server knows (built-in, theme and local), read
+ * from the source of Slidev's own layouts module. Importing it fails on
+ * generated names like `__layout_iframe-left`, so it's fetched as text.
+ */
 async function layouts(): Promise<string[]> {
-	const w = frame.value?.contentWindow as (Window & { Function: FunctionConstructor }) | null | undefined;
+	const w = frame.value?.contentWindow;
 	if (!w || !props.guest) return [];
 	try {
 		const url = layoutsModuleUrl(props.guest.previewUrl("/"), location.href);
-		// Import in the preview's realm, so the dev server resolves it like Slidev's own client does.
-		const load = new w.Function("u", "return import(u)") as (u: string) => Promise<{ default?: Record<string, unknown> }>;
-		const mod = await Promise.race([load(url), new Promise<never>((_, no) => setTimeout(() => no(new Error("timeout")), 5000))]);
-		return Object.keys(mod.default ?? mod).filter((k) => k !== "default");
+		// Fetch from the preview's realm, so the request goes where the preview's own requests go.
+		const ctrl = new AbortController();
+		const timer = setTimeout(() => ctrl.abort(), 5000);
+		const r = await w.fetch(url, { signal: ctrl.signal }).finally(() => clearTimeout(timer));
+		return r.ok ? layoutNamesFromModule(await r.text()) : [];
 	} catch {
 		return [];
 	}
@@ -191,7 +207,7 @@ onBeforeUnmount(() => {
 	if (graceTimer) clearTimeout(graceTimer);
 });
 
-defineExpose({ navigate: (no: number) => navigate(no), reload, next: () => step("next"), prev: () => step("prev"), setDark, layouts });
+defineExpose({ navigate: (no: number) => navigate(no), reload, report: () => reportClicks(), next: () => step("next"), prev: () => step("prev"), setDark, layouts });
 </script>
 
 <template>

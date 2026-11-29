@@ -645,6 +645,32 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 		assert(JSON.stringify(await titles()) === JSON.stringify(["Same", "Other", "Same"]), `order: ${JSON.stringify(await titles())}`);
 	});
 
+	await check("after moving one of two identical slides, Properties edits the moved one", async () => {
+		await open("# Same\n\n---\n\n# Same\n\n---\n\n# Other\n");
+		await row(0).click();
+		await page.waitForTimeout(100);
+		await row(0).focus();
+		await page.keyboard.press("Alt+ArrowDown");
+		await page.waitForTimeout(150);
+		await page.keyboard.press("Alt+Enter");
+		await page.getByTestId("slide-properties").waitFor();
+		await page.getByTestId("prop-clicks").fill("2");
+		await page.getByTestId("prop-clicks").press("Enter");
+		await page.waitForFunction(() => (localStorage.getItem("unslidev:slides.md") ?? "").includes("clicks: 2"), null, { timeout: 3000 });
+		const doc = await saved();
+		assert(doc === "# Same\n\n---\nclicks: 2\n---\n\n# Same\n\n---\n\n# Other\n", `clicks should land on the second slide: ${JSON.stringify(doc)}`);
+		await closeProperties();
+	});
+
+	await check("Add refuses while the headmatter has no closing ---, and leaves the text alone", async () => {
+		const deck = "---\ntitle: Deck\n# One\n";
+		await open(deck);
+		await page.getByTestId("add-slide").click();
+		await page.locator(".toasts").getByText("Couldn't change the slides").waitFor({ timeout: 3000 });
+		await page.waitForTimeout(700);
+		assert((await saved()) === deck, `slides.md changed: ${JSON.stringify(await saved())}`);
+	});
+
 	await check("hidden state follows Slidev: disabled: true and hide: \"false\" are hidden", async () => {
 		await open('# A\n\n---\ndisabled: true\n---\n\n# B\n\n---\nhide: "false"\n---\n\n# C\n\n---\n\n# D <!-- say D -->\n');
 		const hidden = await page.locator('[data-testid="outline"] .item').evaluateAll((els) => els.map((e) => e.classList.contains("hidden")));
@@ -684,6 +710,17 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 		const toggle = page.getByTestId("slide-dark");
 		const disabled = await toggle.evaluate((el) => el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true" || el.hasAttribute("data-disabled"));
 		assert(disabled, "dark toggle should be disabled");
+	});
+	await check("the dark toggle is off when config.colorSchema forces a scheme", async () => {
+		await open("---\nconfig:\n  colorSchema: dark\n---\n\n# A\n");
+		await page.waitForFunction(() => document.querySelector('[data-testid="status-phase"]')?.textContent === "Ready", null, { timeout: 15000 });
+		const toggle = page.getByTestId("slide-dark");
+		const state = await toggle.evaluate((el) => ({
+			disabled: el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true" || el.hasAttribute("data-disabled"),
+			title: el.getAttribute("title"),
+		}));
+		assert(state.disabled, "dark toggle should be disabled");
+		assert(state.title?.includes("dark"), `toggle title: ${state.title}`);
 	});
 	await context.close();
 }

@@ -22,7 +22,7 @@ import TopBar from "./ui/components/TopBar.vue";
 import { useGuestSession, type SyncState } from "./ui/composables/useGuestSession.ts";
 import { SLIDE_SHORTCUTS, useSlideActions } from "./ui/composables/useSlideActions.ts";
 import { useToast } from "./ui/composables/useToast.ts";
-import { BUILTIN_LAYOUTS } from "./ui/layouts.ts";
+import { BUILTIN_LAYOUTS, forcedColorSchema } from "./ui/layouts.ts";
 import { createSlideIds } from "./ui/outline/ids.ts";
 import { slideKeys } from "./ui/outline/keys.ts";
 import { setFrontmatterMany, setHeadmatterMany, setNotes } from "./ui/slideOps.ts";
@@ -73,17 +73,16 @@ const ids = shallowRef<string[]>([]);
 const refreshIds = () => (ids.value = slideIds.update(slideKeys(doc.value, slides.value)));
 watch(slides, refreshIds, { flush: "sync", immediate: true });
 
+const clickState = ref<ClickState>({ clicks: 0, total: null, dark: null });
 const currentSlide = computed(() => numbered.value.find((s) => s.no === currentNo.value));
 const headmatter = computed(() => slides.value[0]?.frontmatter ?? {});
 const deckTitle = computed(() => {
 	const t = headmatter.value.title;
 	return (typeof t === "string" || typeof t === "number" ? String(t) : "") || slides.value[0]?.title || "slides";
 });
-// Slidev ignores the color-schema message when the deck sets light or dark.
-const forcedScheme = computed(() => {
-	const c = headmatter.value.colorSchema;
-	return c === "light" || c === "dark" ? c : null;
-});
+// Slidev ignores the color-schema message when the deck sets light or dark:
+// read the scheme the preview resolved, or work it out from the headmatter.
+const forcedScheme = computed(() => forcedColorSchema(headmatter.value, clickState.value.scheme));
 watch(deckTitle, (t) => (document.title = `${t} · unslidev`), { immediate: true });
 
 const vertical = createResizableController();
@@ -133,7 +132,6 @@ const slideActions = useSlideActions({ slides, editor, activeIndex: editingIndex
 const { propertiesOpen, propertiesIndex, deckOpen } = slideActions;
 watch(editingIndex, (i) => (propertiesIndex.value = i));
 
-const clickState = ref<ClickState>({ clicks: 0, total: null, dark: null });
 const deckLayouts = ref<string[]>([]);
 const layoutChoices = computed(() => [...new Set([...BUILTIN_LAYOUTS, ...deckLayouts.value])]);
 const themeLayouts = computed(() => deckLayouts.value.filter((l) => !(BUILTIN_LAYOUTS as readonly string[]).includes(l)));
@@ -146,6 +144,16 @@ function onClicks(state: ClickState) {
 	}
 }
 watch(ready, () => (layoutsAsked = false));
+// The preview's resolved scheme is stale until Slidev reloads the edited headmatter: use the headmatter's until then.
+let schemeTimer: ReturnType<typeof setTimeout> | undefined;
+watch(
+	() => JSON.stringify([headmatter.value.colorSchema, (headmatter.value.config as { colorSchema?: unknown } | undefined)?.colorSchema, headmatter.value.theme]),
+	() => {
+		clickState.value = { ...clickState.value, scheme: null };
+		if (schemeTimer) clearTimeout(schemeTimer);
+		schemeTimer = setTimeout(() => preview.value?.report(), 1500);
+	},
+);
 
 function goTo(no: number) {
 	const n = Math.max(1, Math.min(no, total.value || 1));

@@ -6,6 +6,9 @@
 //     to the next exact "---" line is the slide's frontmatter (for the first
 //     slide: the deck's headmatter);
 //   - "---" inside ``` fences or HTML comments is ignored;
+//   - a slide without a "---" frontmatter block whose text starts with a
+//     ```yaml fence takes that block as its frontmatter (block frontmatter,
+//     RE_YAML_CODEBLOCK in @slidev/parser core);
 //   - slides whose `hide` or `disabled` is truthy once parsed as YAML get no
 //     route number (@slidev/parser fs.ts: `if (fm.disabled || fm.hide) return`).
 import { parseDocument } from "yaml";
@@ -31,9 +34,27 @@ export interface SlideInfo {
 	hidden: boolean;
 	/** Line ranges [from, to] (0-based, inclusive) of the frontmatter block incl. both "---". */
 	frontmatterLines?: [number, number];
+	/** For block frontmatter: the 0-based lines [from, to] of its ```yaml fence, both fence lines included. */
+	fencedFrontmatter?: [number, number];
 }
 
 const RE_FENCE = /^\s*`{3,}/;
+// @slidev/parser's RE_YAML_CODEBLOCK, matched against a slide's text.
+const RE_YAML_BLOCK = /^\s*```ya?ml([\s\S]*?)```/;
+
+const newlines = (s: string) => s.split("\n").length - 1;
+
+/**
+ * A slide's block frontmatter: its text (the lines after any separator) starts
+ * with a ```yaml fence. `open` and `close` index `lines`; `yaml` is what
+ * Slidev parses, everything between "```yaml" and the next "```".
+ */
+export function yamlFence(lines: string[]): { open: number; close: number; yaml: string } | null {
+	const text = lines.join("\n");
+	const m = RE_YAML_BLOCK.exec(text);
+	if (!m) return null;
+	return { open: newlines(m[0].slice(0, m[0].indexOf("`"))), close: newlines(m[0]), yaml: m[1] };
+}
 
 function htmlCommentState(line: string, inComment: boolean): boolean {
 	let cursor = 0;
@@ -120,8 +141,16 @@ export function parseSlides(markdown: string): SlideInfo[] {
 	const slice = (end: number) => {
 		if (start === end) return;
 		const fmLines = fmRange ? lines.slice(fmRange[0] + 1, fmRange[1]) : [];
-		const frontmatter = parseFrontmatter(fmLines.join("\n"));
-		const content = lines.slice(contentStart, end);
+		let frontmatter = parseFrontmatter(fmLines.join("\n"));
+		let content = lines.slice(contentStart, end);
+		let fenced: [number, number] | undefined;
+		const fence = fmRange ? null : yamlFence(content);
+		if (fence) {
+			frontmatter = parseFrontmatter(fence.yaml);
+			fenced = [contentStart + fence.open, contentStart + fence.close];
+			content = content.slice(fence.close + 1);
+		}
+		const textStart = fenced ? fenced[1] + 1 : contentStart;
 		const firstText = content.findIndex((l) => l.trim() !== "");
 		// Let the "---" separator line belong to the slide it opens.
 		const startLine = !fmRange && start > 0 && lines[start - 1].startsWith("---") ? start - 1 : start;
@@ -130,13 +159,14 @@ export function parseSlides(markdown: string): SlideInfo[] {
 			no: null,
 			startLine,
 			contentLine: Math.min(contentStart, end),
-			bodyLine: firstText < 0 ? Math.min(contentStart, end) : contentStart + firstText,
+			bodyLine: firstText < 0 ? Math.min(textStart, end) : textStart + firstText,
 			endLine: end,
 			title: titleOf(content, frontmatter),
 			layout: str(frontmatter.layout),
 			frontmatter,
 			hidden: isHidden({ frontmatter }),
 			frontmatterLines: fmRange,
+			...(fenced ? { fencedFrontmatter: fenced } : {}),
 		});
 		start = end + 1;
 		contentStart = end + 1;

@@ -17,6 +17,8 @@ export interface EditorApi {
 	text(): string;
 	applyChanges(changes: { from: number; to: number; insert: string }[], opts?: { line?: number; focus?: boolean }): void;
 	insertText(text: string, cursor?: number): void;
+	/** Put the cursor at the start of a 0-based line. */
+	revealLine(line: number, focus?: boolean): void;
 }
 
 export const SLIDE_SHORTCUTS = {
@@ -56,8 +58,13 @@ export function useSlideActions(opts: {
 		}
 		if (r.from) opts.ids?.permute(r.from);
 		if (r.text !== before) editor.applyChanges([toChange(before, r.text)], { line: r.line, focus });
-		// Swapping two identical slides changes nothing in slides.md, but the rows still swap.
-		else if (r.from) opts.ids?.refresh();
+		else if (r.from) {
+			// Swapping two identical slides changes nothing in slides.md, but the rows still swap,
+			// and the cursor (which sets the active slide) moves to the row that moved.
+			opts.ids?.refresh();
+			editor.revealLine(r.line, focus);
+		}
+		if (r.from) opts.activeIndex.value = r.index;
 		return r;
 	}
 
