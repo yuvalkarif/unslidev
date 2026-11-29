@@ -4,20 +4,29 @@ import { OverlayHost } from "@ui-sdk/vue/overlays";
 import { createResizableController, Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/vue/resizable";
 import { useShortcut } from "@ui-sdk/vue/shortcuts";
 import { Toast, ToastClose, ToastDescription, ToastRegion, ToastTitle } from "@ui-sdk/vue/toast";
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, shallowRef, watch } from "vue";
 import BootPanel from "./ui/components/BootPanel.vue";
 import CodeEditor from "./ui/components/CodeEditor.vue";
 import CommandPalette, { type PaletteAction } from "./ui/components/CommandPalette.vue";
+import DeckSettings from "./ui/components/DeckSettings.vue";
 import GuestConsole from "./ui/components/GuestConsole.vue";
 import Icon from "./ui/components/Icon.vue";
 import IconButton from "./ui/components/IconButton.vue";
+import PreviewControls from "./ui/components/PreviewControls.vue";
 import ShortcutsDialog from "./ui/components/ShortcutsDialog.vue";
 import SlideOutline from "./ui/components/SlideOutline.vue";
-import SlidePreview from "./ui/components/SlidePreview.vue";
+import SlidePreview, { type ClickState } from "./ui/components/SlidePreview.vue";
+import SlideProperties from "./ui/components/SlideProperties.vue";
 import StatusBar from "./ui/components/StatusBar.vue";
 import TopBar from "./ui/components/TopBar.vue";
+import { useDeckLayouts } from "./ui/composables/useDeckLayouts.ts";
 import { useGuestSession, type SyncState } from "./ui/composables/useGuestSession.ts";
+import { SLIDE_SHORTCUTS, useSlideActions } from "./ui/composables/useSlideActions.ts";
 import { useToast } from "./ui/composables/useToast.ts";
+import { BUILTIN_LAYOUTS, forcedColorSchema } from "./ui/layouts.ts";
+import { createSlideIds } from "./ui/outline/ids.ts";
+import { slideKeys } from "./ui/outline/keys.ts";
+import { setFrontmatterMany, setHeadmatterMany, setNotes } from "./ui/slideOps.ts";
 import { PHASE_LABEL } from "./ui/phases.ts";
 import { setTheme, THEME_CHOICES, themeChoice } from "./ui/themes.ts";
 import sample from "./ui/sample.md?raw";
@@ -56,16 +65,33 @@ const preview = ref<InstanceType<typeof SlidePreview>>();
 
 const currentNo = ref(1);
 const editingNo = ref(1);
+// The slide the cursor is in, hidden ones included: what slide actions act on.
+const editingIndex = ref(0);
 const cursor = ref({ line: 1, col: 1 });
 
+const slideIds = createSlideIds();
+const ids = shallowRef<string[]>([]);
+const refreshIds = () => (ids.value = slideIds.update(slideKeys(doc.value, slides.value)));
+watch(slides, refreshIds, { flush: "sync", immediate: true });
+
+const clickState = ref<ClickState>({ clicks: 0, total: null, dark: null });
 const currentSlide = computed(() => numbered.value.find((s) => s.no === currentNo.value));
-const deckTitle = computed(() => slides.value[0]?.frontmatter.title || slides.value[0]?.title || "slides");
+const headmatter = computed(() => slides.value[0]?.frontmatter ?? {});
+const deckTitle = computed(() => {
+	const t = headmatter.value.title;
+	return (typeof t === "string" || typeof t === "number" ? String(t) : "") || slides.value[0]?.title || "slides";
+});
+// Slidev ignores the color-schema message when the deck sets light or dark:
+// read the scheme the preview resolved, or work it out from the headmatter.
+const forcedScheme = computed(() => forcedColorSchema(headmatter.value, clickState.value.scheme));
 watch(deckTitle, (t) => (document.title = `${t} · unslidev`), { immediate: true });
 
 const vertical = createResizableController();
 const horizontal = createResizableController();
 const consoleOpen = ref(false);
 const outlineOpen = ref(true);
+// A handle's hit area reaches under popups drawn over it; the outline's menu crosses the outline handle.
+const outlineMenuOpen = ref(false);
 const paletteOpen = ref(false);
 const shortcutsOpen = ref(false);
 
@@ -93,6 +119,7 @@ function onChange(text: string) {
 let cursorTimer: ReturnType<typeof setTimeout> | undefined;
 function onCursorLine(line: number) {
 	const s = slideAtLine(slides.value, line);
+	if (s) editingIndex.value = s.index;
 	if (!s || s.no === null) return;
 	editingNo.value = s.no;
 	if (cursorTimer) clearTimeout(cursorTimer);
@@ -101,6 +128,31 @@ function onCursorLine(line: number) {
 		if (no !== currentNo.value) goTo(no);
 	}, 220);
 }
+
+const slideActions = useSlideActions({ slides, editor, activeIndex: editingIndex, ids: { permute: slideIds.permute, refresh: refreshIds } });
+const { propertiesOpen, propertiesIndex, deckOpen } = slideActions;
+watch(editingIndex, (i) => (propertiesIndex.value = i));
+
+const { layouts: deckLayouts, poke: pokeLayouts, stale: staleLayouts, refresh: refreshLayouts } = useDeckLayouts(() => preview.value?.layouts() ?? Promise.resolve([]));
+const layoutChoices = computed(() => [...new Set([...BUILTIN_LAYOUTS, ...deckLayouts.value])]);
+const themeLayouts = computed(() => deckLayouts.value.filter((l) => !(BUILTIN_LAYOUTS as readonly string[]).includes(l)));
+function onClicks(state: ClickState) {
+	clickState.value = state;
+	pokeLayouts();
+}
+// A reconnected or restarted dev server, or a new theme, can bring other layouts: fetch them once the preview is back.
+watch(ready, staleLayouts);
+watch(() => headmatter.value.theme, staleLayouts);
+// The preview's resolved scheme is stale until Slidev reloads the edited headmatter: use the headmatter's until then.
+let schemeTimer: ReturnType<typeof setTimeout> | undefined;
+watch(
+	() => JSON.stringify([headmatter.value.colorSchema, (headmatter.value.config as { colorSchema?: unknown } | undefined)?.colorSchema, headmatter.value.theme]),
+	() => {
+		clickState.value = { ...clickState.value, scheme: null };
+		if (schemeTimer) clearTimeout(schemeTimer);
+		schemeTimer = setTimeout(() => preview.value?.report(), 1500);
+	},
+);
 
 function goTo(no: number) {
 	const n = Math.max(1, Math.min(no, total.value || 1));
@@ -155,7 +207,16 @@ async function save() {
 
 function run(action: string) {
 	if (action.startsWith("theme:")) return setTheme(action.slice(6));
+	if (slideActions.run(action)) return;
 	switch (action) {
+		case "click-next":
+			return preview.value?.next();
+		case "click-prev":
+			return preview.value?.prev();
+		case "slide-dark":
+			return forcedScheme.value ? undefined : preview.value?.setDark(!clickState.value.dark);
+		case "export":
+			return openGuest("/export");
 		case "present":
 			return openGuest("/");
 		case "presenter":
@@ -216,11 +277,30 @@ const paletteActions = computed<PaletteAction[]>(() => [
 	{ value: "presenter", label: "Open presenter view", icon: "presenter", group: "Present", disabled: !ready.value },
 	{ value: "overview", label: "Open slide overview", icon: "grid", group: "Present", disabled: !ready.value },
 	{ value: "open-slide", label: "Open this slide in a new tab", icon: "external", group: "Present", disabled: !ready.value },
+	{
+		value: "export",
+		label: "Export… (PDF, PNG, PPTX)",
+		icon: "download",
+		group: "Present",
+		disabled: !ready.value,
+		keywords: ["pdf", "png", "pptx", "print", "save"],
+	},
+	{
+		value: "slide-dark",
+		label: clickState.value.dark ? "Show the slides in light mode" : "Show the slides in dark mode",
+		icon: clickState.value.dark ? "sun" : "moon",
+		group: "Present",
+		disabled: !ready.value || !!forcedScheme.value,
+		keywords: ["color", "schema", "dark", "light"],
+	},
 	{ value: "next", label: "Next slide", icon: "chevronRight", group: "Navigate", shortcut: SHORTCUTS.next },
 	{ value: "prev", label: "Previous slide", icon: "chevronLeft", group: "Navigate", shortcut: SHORTCUTS.prev },
 	{ value: "first", label: "First slide", icon: "chevronUp", group: "Navigate" },
 	{ value: "last", label: "Last slide", icon: "chevronDown", group: "Navigate" },
+	{ value: "click-next", label: "Next click", icon: "pointer", group: "Navigate", disabled: !ready.value, keywords: ["step", "animation", "v-click"] },
+	{ value: "click-prev", label: "Previous click", icon: "pointer", group: "Navigate", disabled: !ready.value, keywords: ["step", "animation", "v-click"] },
 	{ value: "focus-editor", label: "Focus the editor", icon: "file", group: "Navigate" },
+	...slideActions.paletteActions.value,
 	{ value: "save", label: "Save and sync", icon: "save", group: "File", shortcut: SHORTCUTS.save },
 	{ value: "download", label: "Download slides.md", icon: "download", group: "File" },
 	{ value: "copy", label: "Copy markdown", icon: "copy", group: "File", keywords: ["clipboard"] },
@@ -264,6 +344,7 @@ const shortcutGroups = [
 			{ keys: "arrowdown", label: "Next slide in the outline" },
 		],
 	},
+	{ title: "Slide editing", items: slideActions.shortcutItems },
 	{
 		title: "Editor",
 		items: [
@@ -320,15 +401,28 @@ onMounted(() => {
 			@layout-change="syncPanels"
 		>
 			<ResizablePanel id="workspace-main" :min-size="30">
-				<Resizable class="main" aria-label="Outline, editor and preview" auto-save-id="unslidev:layout-h" :controller="horizontal" @layout-change="syncPanels">
+				<Resizable class="main" aria-label="Outline, editor and preview" auto-save-id="unslidev:layout-h" :controller="horizontal" :disabled="outlineMenuOpen" @layout-change="syncPanels">
 					<ResizablePanel id="outline" class="pane outline-pane" default-size="256px" min-size="200px" max-size="380px" collapsible>
 						<header class="pane-head">
 							<span class="pane-title">Slides</span>
 							<span class="count">{{ total }}</span>
 							<span class="spacer" />
+							<IconButton icon="settings" label="Deck settings" small data-testid="deck-settings-button" @click="run('deck-settings')" />
+							<IconButton icon="plus" label="Add slide" :shortcut="SLIDE_SHORTCUTS.add" small data-testid="add-slide" @click="run('add')" />
 							<IconButton icon="sidebar" label="Hide slide outline" :shortcut="SHORTCUTS.outline" small @click="setOutline(false)" />
 						</header>
-						<SlideOutline :slides="slides" :current="currentNo" :editing="editingNo" @select="(s) => revealSlide(s, false)" />
+						<SlideOutline
+							:slides="slides"
+							:ids="ids"
+							:current="currentNo"
+							:editing="editingNo"
+							:shortcuts="SLIDE_SHORTCUTS"
+							:theme-layouts="themeLayouts"
+							@select="(s) => revealSlide(s, false)"
+							@action="(a, i) => slideActions.run(a, i)"
+							@reorder="slideActions.reorder"
+							@menu-open="(o) => (outlineMenuOpen = o)"
+						/>
 					</ResizablePanel>
 					<ResizableHandle class="handle" aria-label="Resize slide outline" />
 					<ResizablePanel id="editor" class="pane editor-pane" :default-size="40" :min-size="20">
@@ -352,6 +446,7 @@ onMounted(() => {
 							ref="editor"
 							class="editor"
 							:initial="initial"
+							:keys="{ 'Mod-Enter': () => run('add') }"
 							@change="onChange"
 							@cursor-line="onCursorLine"
 							@cursor="(line, col) => (cursor = { line, col })"
@@ -367,12 +462,21 @@ onMounted(() => {
 							</div>
 							<span class="slide-title">{{ currentSlide?.title }}</span>
 							<span class="spacer" />
+							<PreviewControls
+								:state="clickState"
+								:ready="ready"
+								:forced-scheme="forcedScheme"
+								@next="run('click-next')"
+								@prev="run('click-prev')"
+								@dark="(d) => preview?.setDark(d)"
+								@export="run('export')"
+							/>
 							<IconButton icon="reset" label="Reload preview" small :disabled="!ready" @click="preview?.reload()" />
 							<IconButton icon="external" label="Open this slide in a new tab" small :disabled="!ready" @click="run('open-slide')" />
 						</header>
 						<div class="stage-wrap" :class="{ booting: !ready }">
 							<div class="stage">
-								<SlidePreview ref="preview" :guest="session.guest.value" :ready="ready" @slide="(no) => (currentNo = no)" />
+								<SlidePreview ref="preview" :guest="session.guest.value" :ready="ready" @slide="(no) => (currentNo = no)" @clicks="onClicks" @load="refreshLayouts" />
 								<BootPanel
 									v-if="!ready"
 									:status="status"
@@ -416,6 +520,7 @@ onMounted(() => {
 			@update:console-open="setConsole"
 			@palette="paletteOpen = true"
 			@shortcuts="shortcutsOpen = true"
+			@properties="slideActions.openProperties(currentSlide?.index)"
 		/>
 
 		<CommandPalette
@@ -427,6 +532,16 @@ onMounted(() => {
 			@slide="(s) => revealSlide(s, !coarse)"
 		/>
 		<ShortcutsDialog v-model:open="shortcutsOpen" :groups="shortcutGroups" />
+		<SlideProperties
+			v-model:open="propertiesOpen"
+			:doc="doc"
+			:index="propertiesIndex"
+			:slides="slides"
+			:layouts="layoutChoices"
+			@set="(i, v) => slideActions.apply((t) => setFrontmatterMany(t, i, v))"
+			@notes="(i, n) => slideActions.apply((t) => setNotes(t, i, n))"
+		/>
+		<DeckSettings v-model:open="deckOpen" :doc="doc" @save="(v) => slideActions.apply((t) => setHeadmatterMany(t, v))" />
 
 		<ToastRegion side="bottom" align="end" class="toasts">
 			<Toast>

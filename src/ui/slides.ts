@@ -6,7 +6,12 @@
 //     to the next exact "---" line is the slide's frontmatter (for the first
 //     slide: the deck's headmatter);
 //   - "---" inside ``` fences or HTML comments is ignored;
-//   - slides with `hide: true` / `disabled: true` get no route number.
+//   - a slide without a "---" frontmatter block whose text starts with a
+//     ```yaml fence takes that block as its frontmatter (block frontmatter,
+//     RE_YAML_CODEBLOCK in @slidev/parser core);
+//   - slides whose `hide` or `disabled` is truthy once parsed as YAML get no
+//     route number (@slidev/parser fs.ts: `if (fm.disabled || fm.hide) return`).
+import { parseDocument } from "yaml";
 
 export interface SlideInfo {
 	/** 0-based index among all parsed slides. */
@@ -23,12 +28,33 @@ export interface SlideInfo {
 	endLine: number;
 	title: string;
 	layout?: string;
-	frontmatter: Record<string, string>;
+	/** The frontmatter as Slidev reads it: YAML 1.2, so `hide: "false"` is the string "false". */
+	frontmatter: Record<string, unknown>;
+	/** Skipped by Slidev: no route, no number. */
+	hidden: boolean;
 	/** Line ranges [from, to] (0-based, inclusive) of the frontmatter block incl. both "---". */
 	frontmatterLines?: [number, number];
+	/** For block frontmatter: the 0-based lines [from, to] of its ```yaml fence, both fence lines included. */
+	fencedFrontmatter?: [number, number];
 }
 
 const RE_FENCE = /^\s*`{3,}/;
+// @slidev/parser's RE_YAML_CODEBLOCK, matched against a slide's text.
+const RE_YAML_BLOCK = /^\s*```ya?ml([\s\S]*?)```/;
+
+const newlines = (s: string) => s.split("\n").length - 1;
+
+/**
+ * A slide's block frontmatter: its text (the lines after any separator) starts
+ * with a ```yaml fence. `open` and `close` index `lines`; `yaml` is what
+ * Slidev parses, everything between "```yaml" and the next "```".
+ */
+export function yamlFence(lines: string[]): { open: number; close: number; yaml: string } | null {
+	const text = lines.join("\n");
+	const m = RE_YAML_BLOCK.exec(text);
+	if (!m) return null;
+	return { open: newlines(m[0].slice(0, m[0].indexOf("`"))), close: newlines(m[0]), yaml: m[1] };
+}
 
 function htmlCommentState(line: string, inComment: boolean): boolean {
 	let cursor = 0;
@@ -49,18 +75,23 @@ function htmlCommentState(line: string, inComment: boolean): boolean {
 	return inComment;
 }
 
-/** Shallow YAML: top-level `key: value` pairs only (enough for title/layout/hide). */
-function parseShallowYaml(lines: string[]): Record<string, string> {
-	const out: Record<string, string> = {};
-	for (const line of lines) {
-		const m = /^([A-Za-z_][\w-]*)\s*:\s*(.*)$/.exec(line);
-		if (!m) continue;
-		let v = m[2].replace(/\s+#.*$/, "").trim();
-		if (/^(['"]).*\1$/.test(v)) v = v.slice(1, -1);
-		out[m[1]] = v;
+/** A frontmatter block's YAML as @slidev/parser reads it (`parseDocument(raw).toJSON()`), or {} when it isn't a map. */
+export function parseFrontmatter(yaml: string): Record<string, unknown> {
+	if (!yaml.trim()) return {};
+	try {
+		const data: unknown = parseDocument(yaml).toJSON();
+		return data && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : {};
+	} catch {
+		return {};
 	}
-	return out;
 }
+
+/** Slidev's rule: a slide whose `hide` or `disabled` is truthy is left out of the deck. */
+export function isHidden(slide: Pick<SlideInfo, "frontmatter">): boolean {
+	return !!(slide.frontmatter.disabled || slide.frontmatter.hide);
+}
+
+const str = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : undefined);
 
 function stripInline(s: string): string {
 	return s
@@ -72,7 +103,7 @@ function stripInline(s: string): string {
 		.trim();
 }
 
-function titleOf(content: string[], fm: Record<string, string>): string {
+function titleOf(content: string[], fm: Record<string, unknown>): string {
 	let inFence = false;
 	for (const line of content) {
 		if (RE_FENCE.test(line)) {
@@ -83,7 +114,8 @@ function titleOf(content: string[], fm: Record<string, string>): string {
 		const m = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
 		if (m) return stripInline(m[1]);
 	}
-	if (fm.title) return fm.title;
+	const t = str(fm.title);
+	if (t) return t;
 	// No heading: first meaningful text line.
 	inFence = false;
 	for (const line of content) {
@@ -109,8 +141,16 @@ export function parseSlides(markdown: string): SlideInfo[] {
 	const slice = (end: number) => {
 		if (start === end) return;
 		const fmLines = fmRange ? lines.slice(fmRange[0] + 1, fmRange[1]) : [];
-		const frontmatter = parseShallowYaml(fmLines);
-		const content = lines.slice(contentStart, end);
+		let frontmatter = parseFrontmatter(fmLines.join("\n"));
+		let content = lines.slice(contentStart, end);
+		let fenced: [number, number] | undefined;
+		const fence = fmRange ? null : yamlFence(content);
+		if (fence) {
+			frontmatter = parseFrontmatter(fence.yaml);
+			fenced = [contentStart + fence.open, contentStart + fence.close];
+			content = content.slice(fence.close + 1);
+		}
+		const textStart = fenced ? fenced[1] + 1 : contentStart;
 		const firstText = content.findIndex((l) => l.trim() !== "");
 		// Let the "---" separator line belong to the slide it opens.
 		const startLine = !fmRange && start > 0 && lines[start - 1].startsWith("---") ? start - 1 : start;
@@ -119,12 +159,14 @@ export function parseSlides(markdown: string): SlideInfo[] {
 			no: null,
 			startLine,
 			contentLine: Math.min(contentStart, end),
-			bodyLine: firstText < 0 ? Math.min(contentStart, end) : contentStart + firstText,
+			bodyLine: firstText < 0 ? Math.min(textStart, end) : textStart + firstText,
 			endLine: end,
 			title: titleOf(content, frontmatter),
-			layout: frontmatter.layout,
+			layout: str(frontmatter.layout),
 			frontmatter,
+			hidden: isHidden({ frontmatter }),
 			frontmatterLines: fmRange,
+			...(fenced ? { fencedFrontmatter: fenced } : {}),
 		});
 		start = end + 1;
 		contentStart = end + 1;
@@ -161,10 +203,34 @@ export function parseSlides(markdown: string): SlideInfo[] {
 
 	let no = 0;
 	for (const s of slides) {
-		const hidden = /^(true|yes)$/i.test(s.frontmatter.hide ?? "") || /^(true|yes)$/i.test(s.frontmatter.disabled ?? "");
-		s.no = hidden ? null : ++no;
+		s.no = s.hidden ? null : ++no;
 	}
 	return slides;
+}
+
+const RE_SLIDEV_HEADING = /^(#+) (.*)$/m;
+const RE_SLIDEV_CODE_BLOCK = /^```[\s\S]+?^```/gm;
+
+/**
+ * The deck's title when its headmatter sets none: the first slide's title as
+ * @slidev/parser 53.1.0 reads it (parseSlide in core.ts), from its `title` or
+ * `name`, else its first heading outside code blocks and presenter notes.
+ * loadMarkdown (fs.ts) then sets `headmatter.title ??= slides[0].title`, where
+ * `slides` already leaves out hidden and disabled slides: the title comes from
+ * the first visible slide, while an explicit headmatter title still wins.
+ */
+export function inferredTitle(markdown: string): unknown {
+	const first = parseSlides(markdown).find((s) => !s.hidden);
+	if (!first) return undefined;
+	const fm = first.frontmatter;
+	if (fm.title || fm.name) return fm.title || fm.name;
+	const lines = markdown.replace(/^\uFEFF/, "").split(/\r?\n/);
+	const from = first.fencedFrontmatter ? first.fencedFrontmatter[1] + 1 : first.contentLine;
+	let content = lines.slice(from, first.endLine).join("\n").trim();
+	const comments = [...content.matchAll(/<!--([\s\S]*?)-->/g)];
+	const last = comments.at(-1);
+	if (last && last.index + last[0].length >= content.length) content = content.slice(0, last.index).trim();
+	return content.replace(RE_SLIDEV_CODE_BLOCK, "").match(RE_SLIDEV_HEADING)?.[2]?.trim() || undefined;
 }
 
 /** The slide containing a 0-based line. */
