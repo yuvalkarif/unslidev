@@ -208,6 +208,29 @@ export function parseSlides(markdown: string): SlideInfo[] {
 	return slides;
 }
 
+const RE_SLIDEV_HEADING = /^(#+) (.*)$/m;
+const RE_SLIDEV_CODE_BLOCK = /^```[\s\S]+?^```/gm;
+
+/**
+ * The deck's title when its headmatter sets none: the first slide's title as
+ * @slidev/parser 53.1.0 reads it (parseSlide in core.ts), from its `title` or
+ * `name`, else its first heading outside code blocks and presenter notes.
+ * loadMarkdown (fs.ts) then sets `headmatter.title ??= slides[0].title`.
+ */
+export function inferredTitle(markdown: string): unknown {
+	const first = parseSlides(markdown)[0];
+	if (!first) return undefined;
+	const fm = first.frontmatter;
+	if (fm.title || fm.name) return fm.title || fm.name;
+	const lines = markdown.replace(/^\uFEFF/, "").split(/\r?\n/);
+	const from = first.fencedFrontmatter ? first.fencedFrontmatter[1] + 1 : first.contentLine;
+	let content = lines.slice(from, first.endLine).join("\n").trim();
+	const comments = [...content.matchAll(/<!--([\s\S]*?)-->/g)];
+	const last = comments.at(-1);
+	if (last && last.index + last[0].length >= content.length) content = content.slice(0, last.index).trim();
+	return content.replace(RE_SLIDEV_CODE_BLOCK, "").match(RE_SLIDEV_HEADING)?.[2]?.trim() || undefined;
+}
+
 /** The slide containing a 0-based line. */
 export function slideAtLine(slides: SlideInfo[], line: number): SlideInfo | undefined {
 	let found: SlideInfo | undefined;

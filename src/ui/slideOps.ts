@@ -307,6 +307,12 @@ function mergeYaml(deck: string[], own: string[]): string[] {
 	const after = resolveDeckConfig({ ...dj, ...oj });
 	for (const k of DECK_KEYS) {
 		if (k === "config" || JSON.stringify(before[k]) === JSON.stringify(after[k])) continue;
+		// Without a top-level title, Slidev takes the deck's title from the first
+		// slide's title, name or first heading (loadMarkdown in @slidev/parser
+		// fs.ts), so putting another slide first changes the title by design, the
+		// same whether that slide sets `title:` or only has a heading. A top-level
+		// title on both sides is caught above.
+		if (k === "title" && !("title" in dj)) continue;
 		const ownKey = k in oj ? k : `config.${k}`;
 		const ownValue = k in oj ? oj[k] : (asMap(oj.config)[k] ?? after[k]);
 		const deckSide =
@@ -339,7 +345,7 @@ function validate(before: Doc, r: OpResult): OpResult {
 	const body = r.text.replace(/^﻿/, "");
 	const lines = body.split(/\r?\n/);
 	const slides = parseSlides(body);
-	if (r.from && slides.length !== r.from.length) throw new Error("The edit would change where slides.md splits into slides, so slides.md was left as it was.");
+	if (slides.length !== (r.from ?? before.blocks).length) throw new Error("The edit would change where slides.md splits into slides, so slides.md was left as it was.");
 	for (const s of slides) {
 		if (!s.frontmatterLines) continue;
 		const [a, b] = s.frontmatterLines;
@@ -419,6 +425,9 @@ function joinHead(doc: Doc, split: Split, blocks: Block[]): Doc {
 			first.fm = first.content.slice(fence.open + 1, fence.close);
 			first.content = first.content.slice(fence.close + 1);
 		}
+		// With no deck settings to fold it into, the ```yaml block stays, and Slidev reads it as the headmatter.
+		const kept = !deck.length && !first.fm ? yamlFence(first.content) : null;
+		if (kept) mergeYaml([], kept.yaml.split("\n"));
 		const fm = mergeYaml(deck, first.fm ?? []);
 		if (fm.length) {
 			first.fm = fm;
@@ -655,6 +664,8 @@ export function setFrontmatterMany(text: string, index: number, values: FmPatch)
 			b.close = null;
 			b.sep = index === 0 ? null : "---";
 			if (index === 0) b.lead = undefined;
+			// A bare "---" right above the next slide's "---" would open a frontmatter block there.
+			else if (!b.content.length && index < doc.blocks.length - 1) b.content = [""];
 		}
 	}
 	const blocks = [...doc.blocks];

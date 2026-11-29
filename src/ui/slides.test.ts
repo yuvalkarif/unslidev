@@ -3,7 +3,7 @@ import { layoutsModuleUrl } from "./layouts.ts";
 import { createSlideIds } from "./outline/ids.ts";
 import { slideKeys } from "./outline/keys.ts";
 import { moveSlide } from "./slideOps.ts";
-import { parseSlides } from "./slides.ts";
+import { inferredTitle, parseSlides } from "./slides.ts";
 
 const md = (...lines: string[]) => lines.join("\n");
 const deck = (...fms: string[]) => md(...fms.flatMap((fm, i) => [...(i ? [""] : []), "---", fm, "---", "", `# S${i}`]), "");
@@ -51,5 +51,15 @@ describe("layoutsModuleUrl", () => {
 			"https://example.github.io/unslidev/vm/abc/3030/@slidev/layouts",
 		);
 		expect(layoutsModuleUrl("http://localhost:5173/vm/a/3030/", "http://other/")).toBe("http://localhost:5173/vm/a/3030/@slidev/layouts");
+	});
+});
+
+describe("inferredTitle", () => {
+	it("reads the first slide's title the way @slidev/parser does", () => {
+		expect(inferredTitle(md("# First", "", "---", "", "# Second", ""))).toBe("First");
+		expect(inferredTitle(md("---", "name: Named", "---", "# First", ""))).toBe("Named");
+		expect(inferredTitle(md("```yaml", "title: Fenced", "```", "", "# First", ""))).toBe("Fenced");
+		expect(inferredTitle(md("```js", "# not a heading", "```", "", "## Real", ""))).toBe("Real");
+		expect(inferredTitle(md("Text only", "", "<!--", "# a note", "-->", ""))).toBeUndefined();
 	});
 });

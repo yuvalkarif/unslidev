@@ -355,6 +355,19 @@ describe("frontmatter", () => {
 		expect(back.text).toBe(PLAIN);
 	});
 
+	it("unhides a bodyless slide without merging it into the next one", () => {
+		for (const next of [["---", "layout: center", "---"], ["---"]]) {
+			const text = md("# One", "", "---", "hide: true", "---", ...next, "", "# Three", "");
+			const r = toggleHidden(text, 1);
+			expect(r.text).toBe(md("# One", "", "---", "", ...next, "", "# Three", ""));
+			expect(parseSlides(r.text).map((s) => [s.no, s.layout])).toEqual([
+				[1, undefined],
+				[2, undefined],
+				[3, next.length > 1 ? "center" : undefined],
+			]);
+		}
+	});
+
 	it("unhides a slide disabled with disabled: true", () => {
 		const text = md("# A", "", "---", "disabled: true", "---", "", "# B", "");
 		const r = toggleHidden(text, 1);
@@ -495,16 +508,33 @@ describe("deck defaults on the first slide", () => {
 		const implicit = md("---", "theme: seriph", "---", "# One", "", "---", "transition: slide-left", "---", "", "# Two", "");
 		expect(() => moveSlide(implicit, 1, 0)).toThrow(/default \(null\).*transition: slide-left/);
 		expect(() => deleteSlide(implicit, 0)).toThrow(/transition/);
-		// The same without any headmatter, and for the other keys both levels read: title and clickAnimation.
+		// The same without any headmatter, and for clickAnimation, which both levels read.
 		const bare = md("# One", "", "---", "transition: slide-left", "---", "", "# Two", "");
 		expect(() => moveSlide(bare, 1, 0)).toThrow(/transition/);
-		for (const fm of ["title: Intro", "clickAnimation: fade"]) {
-			const t = md("---", "theme: seriph", "---", "# One", "", "---", fm, "---", "", "# Two", "");
-			expect(() => moveSlide(t, 1, 0)).toThrow(new RegExp(fm.split(":")[0]));
-		}
+		const click = md("---", "theme: seriph", "---", "# One", "", "---", "clickAnimation: fade", "---", "", "# Two", "");
+		expect(() => moveSlide(click, 1, 0)).toThrow(/clickAnimation/);
 		// A value equal to Slidev's default changes nothing.
 		const same = md("# One", "", "---", "lineNumbers: false", "---", "", "# Two", "");
 		expect(parseSlides(moveSlide(same, 1, 0).text)[0].frontmatter).toEqual({ lineNumbers: false });
+	});
+
+	it("refuses a ```yaml block that would become the headmatter of a deck without settings", () => {
+		const fenced = md("# One", "", "---", "", "```yaml", "transition: fade", "```", "", "# Two", "");
+		expect(() => moveSlide(fenced, 1, 0)).toThrow(/default \(null\).*transition: fade/);
+		expect(() => deleteSlide(fenced, 0)).toThrow(/transition/);
+		const own = md("# One", "", "---", "", "```yaml", "layout: cover", "```", "", "# Two", "");
+		expect(parseSlides(moveSlide(own, 1, 0).text)[0].frontmatter).toEqual({ layout: "cover" });
+	});
+
+	it("lets the deck's inferred title follow the new first slide", () => {
+		// Without a deck title, Slidev takes it from the first slide's heading or title.
+		const headings = md("# First", "", "---", "", "# Second", "");
+		expect(titles(moveSlide(headings, 1, 0).text)).toEqual(["Second", "First"]);
+		const titled = md("---", "theme: seriph", "---", "# One", "", "---", "title: Intro", "---", "", "# Two", "");
+		expect(parseSlides(moveSlide(titled, 1, 0).text)[0].frontmatter).toEqual({ theme: "seriph", title: "Intro" });
+		// A deck title set on both sides still has to agree.
+		const both = md("---", "title: Deck", "---", "# One", "", "---", "title: Intro", "---", "", "# Two", "");
+		expect(() => moveSlide(both, 1, 0)).toThrow(/title: Deck.*title: Intro/);
 	});
 
 	it("still moves a slide whose keys are its own", () => {

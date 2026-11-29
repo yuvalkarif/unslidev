@@ -138,8 +138,13 @@ export type FontKey = "sans" | "serif" | "mono";
 
 const text = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : "");
 
-/** The form for a headmatter, each field read from the setting Slidev uses: the top level over `config:`. */
-export function deckForm(headmatter: Record<string, unknown>): { form: DeckForm; fontLists: Record<FontKey, boolean> } {
+/**
+ * The form for a headmatter, each field read from the setting Slidev uses: the
+ * top level over `config:`. The title follows Slidev's precedence: the
+ * headmatter's `title`, then `inferred` (the first slide's title, see
+ * inferredTitle in slides.ts), then `config.title`.
+ */
+export function deckForm(headmatter: Record<string, unknown>, inferred?: unknown): { form: DeckForm; fontLists: Record<FontKey, boolean> } {
 	const c = explicitConfig(headmatter);
 	const fonts = asMap(c.fonts);
 	const drawings = asMap(c.drawings);
@@ -148,7 +153,7 @@ export function deckForm(headmatter: Record<string, unknown>): { form: DeckForm;
 	return {
 		form: {
 			theme: text(c.theme),
-			title: text(c.title),
+			title: text(headmatter.title ?? (inferred || undefined) ?? asMap(headmatter.config).title),
 			sans: font("sans"),
 			serif: font("serif"),
 			mono: font("mono"),

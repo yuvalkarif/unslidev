@@ -12,6 +12,7 @@ import { onMounted, reactive, ref, watch } from "vue";
 import { deckForm, deckPatch, type DeckForm, type FontKey } from "../deckConfig.ts";
 import { FALLBACK_THEMES, loadThemes, TRANSITIONS } from "../layouts.ts";
 import { getFrontmatter, type FmPatch } from "../slideOps.ts";
+import { inferredTitle } from "../slides.ts";
 import Icon from "./Icon.vue";
 
 const props = defineProps<{ doc: string }>();
@@ -40,7 +41,7 @@ let fontLists: Record<FontKey, boolean> = { sans: false, serif: false, mono: fal
 
 // Each field shows the setting Slidev uses, from the top level or `config:`.
 function load() {
-	const loaded = deckForm(getFrontmatter(props.doc, 0));
+	const loaded = deckForm(getFrontmatter(props.doc, 0), inferredTitle(props.doc));
 	Object.assign(form, loaded.form);
 	fontLists = loaded.fontLists;
 	base = { ...form };

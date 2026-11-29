@@ -22,6 +22,12 @@ const NESTED = {
 };
 
 describe("deckForm", () => {
+	it("shows the title Slidev uses: the headmatter's, then the first slide's, then config:", () => {
+		expect(deckForm({ title: "Top", config: { title: "Nested" } }, "First").form.title).toBe("Top");
+		expect(deckForm({ config: { title: "Nested" } }, "First").form.title).toBe("First");
+		expect(deckForm({ config: { title: "Nested" } }).form.title).toBe("Nested");
+	});
+
 	it("reads every field from config: when the top level doesn't set it", () => {
 		expect(deckForm({ config: NESTED }).form).toEqual({
 			theme: "seriph",
