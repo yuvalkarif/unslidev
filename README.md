@@ -3,6 +3,15 @@
 **Try it: https://yuvalkarif.github.io/unslidev/** (Chrome or Edge 137+; the
 first start takes a couple of minutes).
 
+Each open pull request is also deployed, at
+`https://yuvalkarif.github.io/unslidev/pr/<number>/`, and a comment on the PR
+links it.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
+  <img alt="The unslidev editor: the slide list, slides.md in CodeMirror, and the Slidev preview showing the cover slide" src="docs/screenshot-light.png">
+</picture>
+
 An online [Slidev](https://github.com/slidevjs/slidev) editor where the real
 Slidev dev server runs in your browser tab, inside a Linux kernel compiled to
 WebAssembly ([unkernel](https://github.com/pithings/unkernel)).
