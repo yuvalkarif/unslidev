@@ -54,15 +54,32 @@ The preview pane shows that dev server. Vite's hot reload, Slidev's layouts,
   dependencies and Node's compile cache into `/app`. `image/manifest.mjs`
   records each image's size and hash, and the guest checks them at boot.
 - **Warm starts.** Once the preview loads, the page saves a snapshot of the VM
-  to IndexedDB. On the next visit it checks the snapshot's size and SHA-256,
-  then restores it instead of booting and starting Slidev again.
+  to IndexedDB. On the next visit it checks the snapshot's size and a
+  SHA-256 over every 8 MiB chunk of it, then restores it instead of booting
+  and starting Slidev again. The snapshot is keyed on the images' SHA-256
+  from `manifest.json`, not on their URLs or ETags, so a deploy doesn't
+  throw it away. It also records the app's base: main and a PR preview share
+  one saved guest, and each boots fresh over the other's.
+- **Browser caches.** After the first start, the page checks each image
+  against its SHA-256 and keeps it in the Cache API. The app's service
+  worker, `public/coi-sw.js`, serves it from there with Range support, so
+  later visits download nothing and skip the in-guest check. The page uses
+  the cached image only after a one-byte request shows that the worker
+  controlling it serves it. Main and its PR previews share these images, so
+  a page drops only images that its own manifest doesn't list, that no
+  page has used for 14 days, and that no running guest holds a Web Lock on.
+  If a cached image disappears while a guest runs, the worker reads it from
+  its network URL instead. The preview's service worker keeps Vite's
+  immutable modules (`?v=<hash>`) in the Cache API too, so a restored guest
+  serves most of the first slide's modules without a trip through the
+  guest.
 
 Measured in headless Chrome 151 on an 8-core Linux machine:
 
 | | Slidev ready | First slide rendered |
 |---|---|---|
 | First visit, fresh boot | about 50 s | about 140 s |
-| Later visits, snapshot restore | about 5 s | about 10 s |
+| Later visits, snapshot restore | about 3 s | about 6 s |
 
 After that, an edit reaches the preview by HMR in 1 to 5 s.
 
@@ -90,7 +107,8 @@ cross-origin isolated and the kernel can use several worker CPUs. Open
 deploys it to Pages on every push. Pages can't send COOP and COEP headers.
 `src/coi.ts` registers a service worker, `public/coi-sw.js`, that adds them to
 the document and to its workers' scripts. The first visit reloads once to
-pick up that worker.
+pick up that worker. The same worker serves the cached disk images on every
+host.
 
 The workflow doesn't build the Slidev image. After `pnpm image`, run
 `pnpm release-image` to upload the image as a GitHub release, then commit the
@@ -110,6 +128,7 @@ The tests drive headless Chrome through Playwright with `channel: "chrome"`.
 ```sh
 node test/ui.e2e.mjs          # editor UI against the mock guest, dev server on :5174
 node test/guest.e2e.mjs       # the guest runtime alone, through guest-test.html
+node test/cache.e2e.mjs       # the disk, preview and snapshot caches, without a guest
 node test/app.e2e.mjs         # the whole app against the real guest, dev server on :5173
 ```
 
