@@ -33,7 +33,9 @@ const { text: paletteKeys } = useShortcutHint("mod+k");
 			<span class="count">{{ logCount }}</span>
 		</Toggle>
 		<span class="sr-only" role="status">VM {{ phase }}</span>
-		<span class="seg sync" :class="`sync-${sync}`" :title="syncError || undefined" data-testid="sync-state"> <span class="sync-dot" />{{ syncLabel }} </span>
+		<span class="seg sync" :class="`sync-${sync}`" :title="syncError || undefined" data-testid="sync-state">
+			<span class="sync-dot" />{{ syncLabel }}
+		</span>
 		<span class="spacer" />
 		<span class="seg hide-sm" data-testid="cursor-pos">Ln {{ line }}, Col {{ col }}</span>
 		<span class="seg">Slide {{ slideNo(current) }} of {{ slideNo(total) }}</span>

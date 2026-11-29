@@ -282,22 +282,8 @@ const paletteActions = computed<PaletteAction[]>(() => [
 	{ value: "download", label: "Download slides.md", icon: "download", group: "File" },
 	{ value: "copy", label: "Copy markdown", icon: "copy", group: "File", keywords: ["clipboard"] },
 	{ value: "reset", label: "Reset to the sample deck…", icon: "trash", group: "File", keywords: ["clear", "new"] },
-	{
-		value: "outline",
-		label: outlineOpen.value ? "Hide slide outline" : "Show slide outline",
-		icon: "sidebar",
-		group: "View",
-		shortcut: SHORTCUTS.outline,
-		keywords: ["sidebar"],
-	},
-	{
-		value: "console",
-		label: consoleOpen.value ? "Hide guest console" : "Show guest console",
-		icon: "panelBottom",
-		group: "View",
-		shortcut: SHORTCUTS.console,
-		keywords: ["terminal", "log", "shell"],
-	},
+	{ value: "outline", label: outlineOpen.value ? "Hide slide outline" : "Show slide outline", icon: "sidebar", group: "View", shortcut: SHORTCUTS.outline, keywords: ["sidebar"] },
+	{ value: "console", label: consoleOpen.value ? "Hide guest console" : "Show guest console", icon: "panelBottom", group: "View", shortcut: SHORTCUTS.console, keywords: ["terminal", "log", "shell"] },
 	{ value: "reload", label: "Reload preview", icon: "reset", group: "View", disabled: !ready.value },
 	{ value: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard", group: "View", keywords: ["help", "keys"] },
 	...THEME_CHOICES.map<PaletteAction>((t) => ({
@@ -392,14 +378,7 @@ onMounted(() => {
 			@layout-change="syncPanels"
 		>
 			<ResizablePanel id="workspace-main" :min-size="30">
-				<Resizable
-					class="main"
-					aria-label="Outline, editor and preview"
-					auto-save-id="unslidev:layout-h"
-					:controller="horizontal"
-					:disabled="outlineMenuOpen"
-					@layout-change="syncPanels"
-				>
+				<Resizable class="main" aria-label="Outline, editor and preview" auto-save-id="unslidev:layout-h" :controller="horizontal" :disabled="outlineMenuOpen" @layout-change="syncPanels">
 					<ResizablePanel id="outline" class="pane outline-pane" default-size="256px" min-size="200px" max-size="380px" collapsible>
 						<header class="pane-head">
 							<span class="pane-title">Slides</span>
@@ -425,7 +404,14 @@ onMounted(() => {
 					<ResizableHandle class="handle" aria-label="Resize slide outline" />
 					<ResizablePanel id="editor" class="pane editor-pane" :default-size="40" :min-size="20">
 						<header class="pane-head">
-							<IconButton v-if="!outlineOpen" icon="sidebar" label="Show slide outline" :shortcut="SHORTCUTS.outline" small @click="setOutline(true)" />
+							<IconButton
+								v-if="!outlineOpen"
+								icon="sidebar"
+								label="Show slide outline"
+								:shortcut="SHORTCUTS.outline"
+								small
+								@click="setOutline(true)"
+							/>
 							<div class="tab"><Icon name="file" /><span>slides.md</span></div>
 							<span class="crumb" data-testid="editing-crumb">
 								<Icon name="chevronRight" />
@@ -447,23 +433,9 @@ onMounted(() => {
 					<ResizablePanel id="preview" class="pane preview-pane" :min-size="25">
 						<header class="pane-head">
 							<div class="nav">
-								<IconButton
-									icon="chevronLeft"
-									label="Previous slide"
-									:shortcut="SHORTCUTS.prev"
-									small
-									:disabled="currentNo <= 1"
-									@click="goTo(currentNo - 1)"
-								/>
+								<IconButton icon="chevronLeft" label="Previous slide" :shortcut="SHORTCUTS.prev" small :disabled="currentNo <= 1" @click="goTo(currentNo - 1)" />
 								<span class="counter" data-testid="slide-counter">{{ slideNo(currentNo) }} / {{ slideNo(total) }}</span>
-								<IconButton
-									icon="chevronRight"
-									label="Next slide"
-									:shortcut="SHORTCUTS.next"
-									small
-									:disabled="currentNo >= total"
-									@click="goTo(currentNo + 1)"
-								/>
+								<IconButton icon="chevronRight" label="Next slide" :shortcut="SHORTCUTS.next" small :disabled="currentNo >= total" @click="goTo(currentNo + 1)" />
 							</div>
 							<span class="slide-title">{{ currentSlide?.title }}</span>
 							<span class="spacer" />
@@ -497,7 +469,13 @@ onMounted(() => {
 			</ResizablePanel>
 			<ResizableHandle class="handle" aria-label="Resize guest console" />
 			<ResizablePanel id="console" class="console-pane" :default-size="0" min-size="180px" collapsible>
-				<GuestConsole :lines="session.logLines.value" :can-exec="ready" @close="setConsole(false)" @clear="session.clearLog()" @exec="session.exec" />
+				<GuestConsole
+					:lines="session.logLines.value"
+					:can-exec="ready"
+					@close="setConsole(false)"
+					@clear="session.clearLog()"
+					@exec="session.exec"
+				/>
 			</ResizablePanel>
 		</Resizable>
 

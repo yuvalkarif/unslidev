@@ -19,11 +19,7 @@ async function check(name, fn) {
 		results.push(`  ok    ${name} (${Date.now() - t0} ms)`);
 	} catch (e) {
 		failures++;
-		results.push(
-			`  FAIL  ${name}\n        ${String(e?.message ?? e)
-				.split("\n")
-				.join("\n        ")}`,
-		);
+		results.push(`  FAIL  ${name}\n        ${String(e?.message ?? e).split("\n").join("\n        ")}`);
 	}
 	console.log(results.at(-1));
 }
@@ -144,6 +140,7 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 			});
 	});
 
+
 	await check("command palette finds a slide and jumps to it", async () => {
 		await page.keyboard.press("Control+k");
 		const palette = page.getByTestId("palette");
@@ -212,11 +209,7 @@ const previewText = (page) => page.frameLocator('[data-testid="preview-frame"]')
 			return { unnamed, labels, r1: r1.ok || r1.error?.message, r2: r2.ok || r2.error?.message, afterNext, consoleOpen };
 		});
 		assert(res.unnamed.length === 0, `unnamed: ${res.unnamed.join(", ")}`);
-		for (const l of ["Slides", "Next slide", "Previous slide", "Guest console", "More actions", "Present"])
-			assert(
-				res.labels.some((x) => x?.includes(l)),
-				`${l} missing from ${JSON.stringify(res.labels)}`,
-			);
+		for (const l of ["Slides", "Next slide", "Previous slide", "Guest console", "More actions", "Present"]) assert(res.labels.some((x) => x?.includes(l)), `${l} missing from ${JSON.stringify(res.labels)}`);
 		assert(res.r1 === true && res.afterNext === 1, `press Next slide: ${res.r1} ${res.afterNext}`);
 		assert(res.r2 === true && res.consoleOpen, `toggle console: ${res.r2} ${res.consoleOpen}`);
 	});
