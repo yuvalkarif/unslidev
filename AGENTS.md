@@ -8,4 +8,4 @@ To build a new component, also search `node_modules/@ui-sdk/vue/docs/core.md` by
 
 ## Pull requests
 
-Write every PR body, new or edited, with the `pr` skill. The `PR body` check (.github/workflows/pr-body.yml) fails without its sections.
+Write every PR body, new or edited, with the `pr` skill (.agents/skills/pr, which overrides a global one). The `PR body` check (.github/workflows/pr-body.yml) fails without its sections.
