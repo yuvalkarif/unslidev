@@ -1,0 +1,25 @@
+{
+  "name": "unslidev-mcp",
+  "version": "0.1.0",
+  "description": "Lets a local MCP client (Claude Code, Claude Desktop, Cursor) edit a deck open in unslidev in your browser",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "unslidev-mcp": "dist/unslidev-mcp.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "ws": "8.23.0",
+    "@types/ws": "^8.18.1",
+    "esbuild": "0.28.2"
+  },
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "files": [
+    "dist"
+  ]
+}

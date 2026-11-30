@@ -115,6 +115,55 @@ Measured in headless Chrome 151 on an 8-core Linux machine:
 
 After that, an edit reaches the preview by HMR in 1 to 5 s.
 
+## Edit with an agent
+
+An MCP client on your machine, like Claude Code, Claude Desktop or Cursor,
+can edit the deck open in your tab. Add the relay once:
+
+```sh
+claude mcp add unslidev -- npx -y unslidev-mcp
+# from a clone, before it's on npm:
+claude mcp add unslidev -- node /path/to/unslidev/mcp/server.ts
+```
+
+Then click **Connect agent** in the status bar. The relay is a stdio MCP
+server that also listens on `127.0.0.1:7330`. The tab dials it (nothing can
+connect to a browser tab), and each tool call goes from the client through
+the relay to the tab:
+
+```
+claude ── stdio ── unslidev-mcp ── ws://localhost:7330/page ── tab ── editor, preview, VM
+```
+
+- **Tools.** `get_slidev_skill` (Slidev's own agent skill, vendored from
+  slidevjs/slidev in `src/webmcp/slidev-skill/`, with notes on what differs
+  here), `get_deck`, `get_slide`, `update_slide`, `insert_slide`,
+  `move_slide`, `remove_slide`, `goto_slide`, `read_file`, `edit_file`,
+  `write_file`, `delete_file`, `read_console` and `list_decks`. Edits to
+  `slides.md` go through the editor, so each one is a single Ctrl+Z, and
+  `delete_file` asks you in the page first. Slidev's own MCP server
+  (`/__mcp`) isn't forwarded: it writes `slides.md` in the VM, where an edit
+  you haven't synced yet would overwrite it.
+- **Several sessions.** Each MCP client starts its own relay. The first one
+  holds the port and the others join it, so every session reaches every tab;
+  when it exits, another takes the port over and the tabs reconnect.
+- **Several tabs.** Each connected tab is listed by `list_decks`; tools take
+  an optional `deck` (an id or part of the title) and default to the tab that
+  connected last.
+- **A remote dev machine.** The tab dials `localhost` on the machine with the
+  browser. When the agent runs elsewhere, forward the port to it, like
+  `ssh -L 7330:localhost:7330 <host>` or `coder port-forward <workspace>
+  --tcp 7330:7330`. For another local port, open unslidev with
+  `?agent=ws://localhost:<port>/page` (an https page can't open `ws://` to
+  any other host).
+- **Who can connect.** The relay listens on 127.0.0.1 only, takes tabs from
+  unslidev's origin and localhost, and other relays only from clients that
+  send no `Origin` (no web page). `UNSLIDEV_MCP_ORIGINS` adds origins and
+  `UNSLIDEV_MCP_PORT` changes the port.
+
+Pages in a browser with WebMCP (`document.modelContext`) also get the same
+tools registered there, beside ui-sdk's `snapshot`, `query` and `act`.
+
 ## Run it locally
 
 You need Node 24 or later, pnpm, and a browser with WebAssembly JSPI: Chrome
@@ -155,8 +204,8 @@ preview.
 
 ## Tests
 
-`pnpm test` runs the unit tests (Vitest) for the slide operations in
-`src/ui/slideOps.ts`. The other tests drive headless Chrome through
+`pnpm test` runs the unit tests (Vitest): the slide operations in
+`src/ui/slideOps.ts`, the deck tools in `src/webmcp/` and the relay in `mcp/`. The other tests drive headless Chrome through
 Playwright with `channel: "chrome"`.
 
 ```sh
@@ -165,6 +214,8 @@ node test/guest.e2e.mjs       # the guest runtime alone, through guest-test.html
 node test/cache.e2e.mjs       # the disk, preview and snapshot caches, without a guest
 node test/app.e2e.mjs         # the whole app against the real guest, dev server on :5173
 node test/files.e2e.mjs       # project files against the real guest: <Foo/> from components/Foo.vue
+node test/webmcp.e2e.mjs      # the deck tools in the page, against the mock guest, dev server on :5174
+node test/agent.e2e.mjs       # Claude Code sessions edit the real guest through unslidev-mcp, dev server on :5173
 ```
 
 ## Limits

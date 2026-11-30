@@ -36,11 +36,14 @@ import { useToast } from "./ui/composables/useToast.ts";
 import { BUILTIN_LAYOUTS, forcedColorSchema } from "./ui/layouts.ts";
 import { createSlideIds } from "./ui/outline/ids.ts";
 import { slideKeys } from "./ui/outline/keys.ts";
-import { setFrontmatterMany, setHeadmatterMany, setNotes } from "./ui/slideOps.ts";
+import { setFrontmatterMany, setHeadmatterMany, setNotes, toChange } from "./ui/slideOps.ts";
 import { PHASE_LABEL } from "./ui/phases.ts";
 import { setTheme, THEME_CHOICES, themeChoice } from "./ui/themes.ts";
 import sample from "./ui/sample.md?raw";
 import { parseSlides, slideAtLine, slideNo, type SlideInfo } from "./ui/slides.ts";
+import { createAgentLink, DEFAULT_RELAY, type LinkState } from "./webmcp/link.ts";
+import { registerDeckTools } from "./webmcp/register.ts";
+import { deckTools, type DeckHost } from "./webmcp/tools.ts";
 
 const mock = new URLSearchParams(location.search).has("mock");
 
@@ -365,6 +368,8 @@ function run(action: string) {
 			return;
 		case "restart":
 			return void restartSlidev();
+		case "agent":
+			return toggleAgent();
 		case "close-tab":
 			if (activeFile.value !== ENTRY) project.closeTab(activeFile.value);
 			return;
@@ -438,6 +443,13 @@ const paletteActions = computed<PaletteAction[]>(() => [
 	{ value: "reload", label: "Reload preview", icon: "reset", group: "View", disabled: !ready.value },
 	{ value: "restart", label: "Restart Slidev", icon: "reset", group: "View", disabled: !ready.value, keywords: ["server", "vite"] },
 	{ value: "terminal", label: "Open terminal", icon: "terminal", group: "View", disabled: !ready.value, keywords: ["shell", "pty"] },
+	{
+		value: "agent",
+		label: agentState.value === "off" ? "Connect a local agent (unslidev-mcp)" : "Disconnect the agent",
+		icon: "terminal",
+		group: "View",
+		keywords: ["mcp", "claude", "ai", "relay"],
+	},
 	{ value: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard", group: "View", keywords: ["help", "keys"] },
 	...THEME_CHOICES.map<PaletteAction>((t) => ({
 		value: `theme:${t.id}`,
@@ -505,6 +517,77 @@ const tone = computed(() => {
 });
 const coarse = matchMedia("(pointer: coarse)").matches;
 
+// WebMCP: the deck's tools for a browser agent, or a desktop one through a bridge (src/webmcp/).
+const deckHost: DeckHost = {
+	paths: () => project.paths.value,
+	text: (path) => (path === ENTRY ? (deckWritable.value ? doc.value : null) : project.isText(path) ? project.text(path) : null),
+	writeDeck(next, line) {
+		const e = slidesEditor.value;
+		if (!e) throw new Error("slides.md can't be edited right now.");
+		const before = e.text();
+		e.applyChanges([toChange(before, next)], { line });
+	},
+	async writeFile(path, text) {
+		if (project.files.value.has(path)) {
+			project.edit(path, text);
+			editor.value?.setText(path, text);
+		} else await project.create(path, text);
+		openFile(path);
+	},
+	removeFile: (path) => project.remove(path),
+	goTo,
+	current: () => currentNo.value,
+	status: () => ({ vm: phaseLabel.value, ready: ready.value, sync: sync.value }),
+	log: () => session.logLines.value,
+	confirm: (title, description) => confirm({ title, description, confirmLabel: "Delete" }),
+};
+const deckToolList = deckTools(deckHost);
+let unregisterDeckTools = () => {};
+
+// The local relay (mcp/): an MCP client on this machine edits the deck through this tab.
+const AGENT_KEY = "unslidev:agent";
+const agentState = ref<LinkState>("off");
+const agentUrl = ref(DEFAULT_RELAY);
+const agentLink = createAgentLink({
+	tools: deckToolList,
+	title: () => deckTitle.value,
+	onState: (s, detail) => {
+		agentState.value = s;
+		if (detail) showToast("Couldn't connect the agent", { description: detail, type: "error" });
+	},
+});
+watch(deckTitle, (t) => agentLink.rename(t));
+function rememberAgent(on: boolean) {
+	try {
+		if (on) localStorage.setItem(AGENT_KEY, agentUrl.value);
+		else localStorage.removeItem(AGENT_KEY);
+	} catch {
+		/* blocked */
+	}
+}
+function toggleAgent() {
+	if (agentState.value !== "off") {
+		agentLink.disconnect();
+		rememberAgent(false);
+		return;
+	}
+	agentLink.connect(agentUrl.value);
+	rememberAgent(true);
+}
+function initAgent() {
+	// ?agent=ws://host:port/page points at a relay elsewhere (a forwarded port, say), and connects.
+	const param = new URLSearchParams(location.search).get("agent");
+	let saved: string | null = null;
+	try {
+		saved = localStorage.getItem(AGENT_KEY);
+	} catch {
+		/* blocked */
+	}
+	if (param) agentUrl.value = param;
+	else if (saved) agentUrl.value = saved;
+	if (param || saved) toggleAgent();
+}
+
 const onFocus = () => void (ready.value && session.guest.value?.pollFiles());
 // Leaving (a refresh, a closed tab): the draft goes to localStorage now, synchronously; the store's
 // write may not land before the page is gone. A hidden tab can be discarded with no pagehide, so hiding keeps the draft too.
@@ -526,9 +609,14 @@ onMounted(async () => {
 	}
 	initial.value = doc.value = project.text(ENTRY) ?? sample;
 	loaded.value = true;
+	unregisterDeckTools = registerDeckTools(deckToolList);
+	if (import.meta.env.DEV) Object.assign(window, { __deckTools: deckToolList, __guest: () => session.guest.value });
+	initAgent();
 	void session.boot(project.allFiles);
 });
 onBeforeUnmount(() => {
+	unregisterDeckTools();
+	agentLink.disconnect();
 	window.removeEventListener("focus", onFocus);
 	window.removeEventListener("pagehide", onHide);
 	document.removeEventListener("visibilitychange", onVisibility);
@@ -732,6 +820,9 @@ onBeforeUnmount(() => {
 			:layout="currentSlide?.layout ?? (currentSlide?.index === 0 ? 'cover' : 'default')"
 			:chars="doc.length"
 			:log-count="session.logLines.value.length"
+			:agent="agentState"
+			:agent-url="agentUrl"
+			@agent="toggleAgent"
 			@update:console-open="setConsole"
 			@palette="paletteOpen = true"
 			@shortcuts="shortcutsOpen = true"
