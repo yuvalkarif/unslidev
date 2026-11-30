@@ -4,7 +4,11 @@
   "type": "module",
   "dependencies": {
     "@slidev/cli": "53.1.0",
-    "@slidev/theme-default": "0.25.0"
+    "@slidev/theme-apple-basic": "0.25.1",
+    "@slidev/theme-bricks": "0.25.0",
+    "@slidev/theme-default": "0.25.0",
+    "@slidev/theme-seriph": "0.25.0",
+    "@slidev/theme-shibainu": "0.25.0"
   },
   "overrides": {
     "electron-to-chromium": "1.5.480"
