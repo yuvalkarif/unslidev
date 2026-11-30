@@ -9,7 +9,7 @@
 // after a remove or a rename of its path.
 import type { ExecOptions, ExecResult, Subprocess } from "unkernel";
 import { sha256Hex, toBytes } from "../project/hash.ts";
-import { baseName, dirName, IMAGE_FILES, projectPath, within } from "../project/paths.ts";
+import { baseName, dirName, IMAGE_FILES, projectPath, reservedFolder, SLIDEV_DIRS, within } from "../project/paths.ts";
 import type { GuestFileChange, GuestFileEntry, ProjectFiles, ProjectSyncResult } from "./types.ts";
 
 export const WORK = "/work";
@@ -19,8 +19,7 @@ const POLL_MS = 3000;
 /** Without inotifyd, every this many polls hash every file, for changes that kept size, times and inode. */
 const FULL_SCAN_EVERY = 10;
 // Slidev's watchers miss files in a folder that did not exist when it started (a new
-// components/ is never scanned), so these always exist, empty or not.
-const SLIDEV_DIRS = ["components", "layouts", "public", "setup", "styles", "snippets", "pages"];
+// components/ is never scanned), so these always exist, empty or not (paths.ts SLIDEV_DIRS).
 const ENSURE_DIRS = `mkdir -p ${SLIDEV_DIRS.map((d) => `${WORK}/${d}`).join(" ")}`;
 
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -297,6 +296,9 @@ export function createGuestFiles(host: FilesHost) {
 		const want = new Map<string, Uint8Array>();
 		for (const [path, bytes] of files) want.set(projectPath(path), bytes);
 		for (const p of want.keys()) {
+			// Before anything changes: a file where one of Slidev's folders goes would break every later sync.
+			const reserved = reservedFolder(p);
+			if (reserved) return Promise.reject(new Error(reserved));
 			for (let d = dirName(p); d; d = dirName(d)) if (want.has(d)) return Promise.reject(new Error(`${d} is both a file and a folder in the project`));
 		}
 		// The project given here has every write queued before it: they are done.

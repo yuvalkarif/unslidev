@@ -28,6 +28,8 @@ const props = defineProps<{
 	editing: number;
 	shortcuts: Partial<Record<OutlineAction, string>>;
 	themeLayouts?: string[];
+	/** slides.md can't be edited: no drag, and no menu item that changes it. */
+	readonly?: boolean;
 }>();
 const emit = defineEmits<{
 	select: [slide: SlideInfo];
@@ -49,6 +51,7 @@ function onSelect(key: string) {
 	if (s) emit("select", s);
 }
 function onOrderChange(order: string[], details: OrderChangeDetails) {
+	if (props.readonly) return details.cancel();
 	const old = order.map((k) => keys.value.indexOf(k));
 	if (old.some((i) => i < 0)) return details.cancel();
 	const moved = details.key === undefined ? -1 : keys.value.indexOf(details.key);
@@ -156,11 +159,11 @@ const metaOf = (s: SlideInfo) => (s.no === null ? "hidden" : (s.layout ?? (s.ind
 				</SortableOutline>
 			</MenuContextTrigger>
 			<MenuContent data-testid="outline-menu">
-				<MenuItem value="add" :shortcut="shortcuts.add"
+				<MenuItem value="add" :disabled="readonly" :shortcut="shortcuts.add"
 					><MenuItemIcon><Icon name="plus" /></MenuItemIcon>Add slide after<MenuShortcut v-if="shortcuts.add"
 				/></MenuItem>
 				<MenuSub>
-					<MenuSubTrigger data-testid="layout-submenu">
+					<MenuSubTrigger data-testid="layout-submenu" :disabled="readonly">
 						<MenuItemIcon><Icon name="layers" /></MenuItemIcon>New slide with layout
 						<Icon name="chevronRight" class="sub-chevron" />
 					</MenuSubTrigger>
@@ -168,25 +171,25 @@ const metaOf = (s: SlideInfo) => (s.no === null ? "hidden" : (s.layout ?? (s.ind
 						<MenuItem v-for="l in layouts" :key="l" :value="`layout:${l}`">{{ l }}</MenuItem>
 					</MenuSubContent>
 				</MenuSub>
-				<MenuItem value="duplicate" :shortcut="shortcuts.duplicate"
+				<MenuItem value="duplicate" :disabled="readonly" :shortcut="shortcuts.duplicate"
 					><MenuItemIcon><Icon name="duplicate" /></MenuItemIcon>Duplicate<MenuShortcut v-if="shortcuts.duplicate"
 				/></MenuItem>
 				<MenuSeparator />
-				<MenuItem value="move-up" :disabled="menuIndex === 0" :shortcut="shortcuts['move-up']"
+				<MenuItem value="move-up" :disabled="readonly || menuIndex === 0" :shortcut="shortcuts['move-up']"
 					><MenuItemIcon><Icon name="chevronUp" /></MenuItemIcon>Move up<MenuShortcut v-if="shortcuts['move-up']"
 				/></MenuItem>
-				<MenuItem value="move-down" :disabled="menuIndex >= slides.length - 1" :shortcut="shortcuts['move-down']"
+				<MenuItem value="move-down" :disabled="readonly || menuIndex >= slides.length - 1" :shortcut="shortcuts['move-down']"
 					><MenuItemIcon><Icon name="chevronDown" /></MenuItemIcon>Move down<MenuShortcut v-if="shortcuts['move-down']"
 				/></MenuItem>
-				<MenuItem value="toggle-hide" :shortcut="shortcuts['toggle-hide']"
+				<MenuItem value="toggle-hide" :disabled="readonly" :shortcut="shortcuts['toggle-hide']"
 					><MenuItemIcon><Icon name="eye" /></MenuItemIcon>{{ menuSlide && isHidden(menuSlide) ? "Unhide" : "Hide"
 					}}<MenuShortcut v-if="shortcuts['toggle-hide']"
 				/></MenuItem>
-				<MenuItem value="properties" :shortcut="shortcuts.properties"
+				<MenuItem value="properties" :disabled="readonly" :shortcut="shortcuts.properties"
 					><MenuItemIcon><Icon name="sliders" /></MenuItemIcon>Slide properties…<MenuShortcut v-if="shortcuts.properties"
 				/></MenuItem>
 				<MenuSeparator />
-				<MenuItem value="delete" destructive :disabled="slides.length <= 1" :shortcut="shortcuts.delete"
+				<MenuItem value="delete" destructive :disabled="readonly || slides.length <= 1" :shortcut="shortcuts.delete"
 					><MenuItemIcon><Icon name="trash" /></MenuItemIcon>Delete…<MenuShortcut v-if="shortcuts.delete"
 				/></MenuItem>
 			</MenuContent>

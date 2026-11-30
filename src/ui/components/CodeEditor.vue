@@ -27,6 +27,8 @@ const states = new Map<string, EditorState>();
 let active = props.path;
 /** The active file was closed: switching away drops its state instead of keeping it. */
 let activeClosed = false;
+/** The user event of setText()'s transactions. */
+const EXTERNAL = "input.external";
 // Everything that depends on the path, so a rename swaps it and keeps the selection and undo history.
 const pathSlot = new Compartment();
 
@@ -36,7 +38,8 @@ function pathExtensions(path: string): Extension[] {
 		md ? [slidevMarkdown(), slideStructure(), EditorView.lineWrapping] : languageFor(path),
 		EditorView.contentAttributes.of({ "aria-label": path, spellcheck: "false" }),
 		EditorView.updateListener.of((u) => {
-			if (u.docChanged) emit("change", u.state.doc.toString(), path);
+			// A change from outside (setText) is what the store and the guest have already: not an edit to send back.
+			if (u.docChanged && !u.transactions.some((tr) => tr.isUserEvent(EXTERNAL))) emit("change", u.state.doc.toString(), path);
 			if (u.docChanged || u.selectionSet) {
 				const head = u.state.selection.main.head;
 				const line = u.state.doc.lineAt(head);
@@ -81,14 +84,27 @@ function openFile(path: string, text: string) {
 	emit("cursor", line.number, head - line.from + 1);
 }
 
-/** Replace a file's text from outside (the guest changed it), as one undoable change. */
+/**
+ * Replace a file's text from outside (the guest changed it), as one undoable
+ * change. No `change` event: the app has these bytes already, and CodeMirror's
+ * "\n" for a CRLF file would write them back changed. `normalized` says what
+ * the editor holds instead, when it differs.
+ */
 function setText(path: string, text: string) {
 	if (!view || (path === active && activeClosed)) return;
 	const state = path === active ? view.state : states.get(path);
 	if (!state || state.doc.toString() === text) return;
-	const spec = { changes: { from: 0, to: state.doc.length, insert: text }, userEvent: "input.external" };
-	if (path === active) view.dispatch(spec);
-	else states.set(path, state.update(spec).state);
+	const spec = { changes: { from: 0, to: state.doc.length, insert: text }, userEvent: EXTERNAL };
+	let next: EditorState;
+	if (path === active) {
+		view.dispatch(spec);
+		next = view.state;
+	} else {
+		next = state.update(spec).state;
+		states.set(path, next);
+	}
+	const held = next.doc.toString();
+	if (held !== text) emit("normalized", held, path);
 }
 
 function closeFile(path: string) {

@@ -1,8 +1,8 @@
 // Zip export and import, and import from GitHub (a repo, a folder in one, or
 // a gist). The VM has no network: the page fetches, and the caller writes
 // the result to the store and the guest.
-import { AsyncUnzipInflate, Unzip, zipSync, type UnzipFile, type Zippable } from "fflate";
-import { dirName, IGNORED_DIRS, projectPath } from "./paths.ts";
+import { AsyncUnzipInflate, Unzip, Zip, ZipDeflate, ZipPassThrough, type UnzipFile } from "fflate";
+import { dirName, extName, IGNORED_DIRS, projectPath, reservedFolder } from "./paths.ts";
 
 export interface ImportedFile {
 	path: string;
@@ -13,11 +13,30 @@ export interface ImportedFile {
 export const IMPORT_MAX_BYTES = 64 * 2 ** 20;
 export const IMPORT_MAX_FILES = 2000;
 
+/** Formats that are compressed already: stored as they are. */
+const COMPRESSED = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "mp4", "webm", "mov", "mp3", "ogg", "woff", "woff2", "zip", "gz", "pdf"]);
+
 export function zipProject(files: Iterable<{ path: string; bytes: Uint8Array; mtime?: number }>): Uint8Array {
-	// No prototype: a file named __proto__ is an entry like any other.
-	const tree: Zippable = Object.create(null) as Zippable;
-	for (const f of files) tree[f.path] = [f.bytes, { mtime: f.mtime ?? Date.now() }];
-	return zipSync(tree, { level: 6 });
+	// One entry at a time (fflate's streaming Zip): zipSync's object of names
+	// would make a file named __proto__ a prototype, not an entry.
+	const chunks: Uint8Array[] = [];
+	let failure: unknown = null;
+	const zip = new Zip((err, chunk) => {
+		if (err) failure ??= err;
+		else chunks.push(chunk);
+	});
+	for (const f of files) {
+		const entry = COMPRESSED.has(extName(f.path)) ? new ZipPassThrough(f.path) : new ZipDeflate(f.path, { level: 6 });
+		entry.mtime = f.mtime ?? Date.now();
+		zip.add(entry);
+		entry.push(f.bytes, true);
+	}
+	zip.end();
+	if (failure) throw failure;
+	const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+	let at = 0;
+	for (const c of chunks) { out.set(c, at); at += c.length; }
+	return out;
 }
 
 const tooLarge = () => new Error(`the import is too large (over ${IMPORT_MAX_FILES} files or ${IMPORT_MAX_BYTES / 2 ** 20} MiB)`);
@@ -77,6 +96,8 @@ export function cleanImport(files: ImportedFile[]): ImportedFile[] {
 		out.push({ path: p, bytes: f.bytes });
 	}
 	for (const p of byPath.keys()) {
+		const reserved = reservedFolder(p);
+		if (reserved) throw new Error(reserved);
 		for (let d = dirName(p); d; d = dirName(d)) if (byPath.has(d)) throw new Error(`${d} is both a file and a folder`);
 	}
 	if (!byPath.has("slides.md")) throw new Error("it has no slides.md at its root");

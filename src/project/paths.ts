@@ -9,6 +9,17 @@ export const IGNORED_DIRS = ["node_modules", ".vite", ".cache", ".slidev", ".git
 /** Files from the Slidev image: kept in the guest, never deleted or renamed by a sync. */
 export const IMAGE_FILES = ["package.json", "package-lock.json"] as const;
 
+/**
+ * Root folders Slidev reads (and the guest always makes, so its watchers see
+ * files added later): never a file, or every later sync fails at mkdir -p.
+ */
+export const SLIDEV_DIRS = ["components", "layouts", "public", "setup", "styles", "snippets", "pages"] as const;
+
+/** Why `p` (a projectPath()) can't be a file: it is one of Slidev's root folders. */
+export function reservedFolder(p: string): string | null {
+	return (SLIDEV_DIRS as readonly string[]).includes(p) ? `${p} is a folder Slidev uses, so it can't be a file` : null;
+}
+
 /** Files the editor won't delete or rename: Slidev's entry and the image's package files. */
 export const PROTECTED = new Set<string>([ENTRY, ...IMAGE_FILES]);
 

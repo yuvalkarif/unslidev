@@ -8,11 +8,23 @@
 import { computed, ref, shallowRef, triggerRef } from "vue";
 import type { GuestFileChange, SlidevGuest } from "../../guest/types.ts";
 import { fromUtf8, toBytes } from "../../project/hash.ts";
-import { dirName, ENTRY, isTextFile, PROTECTED, projectPath, within } from "../../project/paths.ts";
+import { dirName, ENTRY, isTextFile, PROTECTED, projectPath, reservedFolder, safePath, within } from "../../project/paths.ts";
 import * as store from "../../project/store.ts";
 import type { GuestSession } from "./useGuestSession.ts";
 
 const PERSIST_MS = 300;
+/** localStorage: the files the store hadn't taken when the last page went away (saveDraft()). */
+export const DRAFT_KEY = "unslidev:drafts";
+/** At most this many characters of files besides slides.md in the draft (localStorage holds about 5 M). */
+const DRAFT_MAX_CHARS = 2_000_000;
+
+interface Draft {
+	/** When the page wrote it: a path in `gone` is deleted only if the store's copy is older. */
+	savedAt: number;
+	files: Record<string, { text: string; mtime: number }>;
+	/** Paths deleted or renamed away that the store still had. */
+	gone: string[];
+}
 
 export interface ProjectHooks {
 	/** A file's content changed from outside the editor (the guest, an import): show it. */
@@ -76,6 +88,8 @@ export function useProject(session: GuestSession, hooks: ProjectHooks) {
 				const all = await Promise.all([...files.value.values()].map((f) => store.makeFile(f.path, f.bytes, f.mtime)));
 				await store.replaceAll(all);
 				replacePending = false;
+				committed.clear();
+				for (const f of all) committed.set(f.path, f.bytes);
 			}
 			if (!dirty.size) return;
 			const batch = [...dirty];
@@ -87,14 +101,103 @@ export function useProject(session: GuestSession, hooks: ProjectHooks) {
 				}));
 				// Changed or gone while hashing: written as it is now (it is dirty again), not as it was.
 				const put = hashed.filter((f) => files.value.get(f.path)?.bytes === f.bytes);
-				await store.apply(put, batch.filter((p) => !files.value.has(p)));
+				const del = batch.filter((p) => !files.value.has(p));
+				await store.apply(put, del);
+				for (const f of put) committed.set(f.path, f.bytes);
+				for (const p of del) committed.delete(p);
 			} catch (e) {
 				for (const p of batch) dirty.add(p);
 				throw e;
 			}
 		}).then(() => {
 			storeErrorShown = false;
+			if (draftKept && !uncommitted().length) dropDraft();
 		});
+	}
+
+	// ---- the draft: what the store hasn't taken yet, kept synchronously in localStorage ----
+	// A store write is asynchronous (and waits PERSIST_MS after typing), so a
+	// refresh can start before it commits. saveDraft() runs from pagehide, and
+	// the next load() takes whatever in it is newer than the store's copy.
+
+	/** The bytes the store has for each path, as far as this page knows: a file whose bytes differ is unsaved. */
+	const committed = new Map<string, Uint8Array>();
+	let draftKept = false;
+	const uncommitted = () => [...files.value.values()].filter((f) => committed.get(f.path) !== f.bytes);
+
+	function dropDraft() {
+		draftKept = false;
+		try {
+			localStorage.removeItem(DRAFT_KEY);
+		} catch {
+			/* blocked */
+		}
+	}
+
+	/**
+	 * Keep every text file the store hasn't taken (slides.md first), and the
+	 * paths deleted or renamed away since, in localStorage, synchronously: for
+	 * pagehide, when an IndexedDB write would land after the page is gone.
+	 */
+	function saveDraft() {
+		// An import the store hasn't taken: the store keeps the previous project, whole.
+		if (replacing || replacePending) return;
+		const pending = uncommitted()
+			.filter((f) => isTextFile(f.path, f.bytes))
+			.sort((a, b) => Number(b.path === ENTRY) - Number(a.path === ENTRY));
+		const gone = [...committed.keys()].filter((p) => !files.value.has(p));
+		if (!pending.length && !gone.length) {
+			if (draftKept) dropDraft();
+			return;
+		}
+		const draft: Draft = { savedAt: Date.now(), files: {}, gone };
+		let size = 0;
+		for (const f of pending) {
+			const text = fromUtf8(f.bytes);
+			if (f.path !== ENTRY && size + text.length > DRAFT_MAX_CHARS) continue;
+			size += text.length;
+			draft.files[f.path] = { text, mtime: f.mtime };
+		}
+		const entry = draft.files[ENTRY];
+		const tries: Draft[] = [draft, ...(entry ? [{ savedAt: draft.savedAt, files: { [ENTRY]: entry }, gone: [] }] : [])];
+		for (const d of tries) {
+			try {
+				localStorage.setItem(DRAFT_KEY, JSON.stringify(d));
+				draftKept = true;
+				return;
+			} catch {
+				/* full or blocked: try slides.md alone */
+			}
+		}
+	}
+
+	/** The draft a previous page left, read and dropped: its files newer than the store's, and the paths it had deleted. */
+	function takeDraft(stored: Map<string, store.StoredFile>, trust: boolean): { put: store.StoredFile[]; gone: string[] } {
+		let draft: Draft | null = null;
+		try {
+			draft = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? "null") as Draft | null;
+		} catch {
+			draft = null;
+		}
+		dropDraft();
+		const put: store.StoredFile[] = [];
+		const gone: string[] = [];
+		if (!draft || typeof draft !== "object" || !draft.files) return { put, gone };
+		for (const [path, d] of Object.entries(draft.files)) {
+			const p = safePath(path);
+			if (!p || typeof d?.text !== "string" || typeof d.mtime !== "number" || reservedFolder(p)) continue;
+			const have = stored.get(p);
+			// Newer than the store's copy (another tab may have saved since): or, with no usable store, the draft.
+			if (have && have.mtime >= d.mtime && !trust) continue;
+			if (have && fromUtf8(have.bytes) === d.text) continue;
+			put.push({ path: p, bytes: toBytes(d.text), hash: "", mtime: d.mtime });
+		}
+		for (const path of Array.isArray(draft.gone) ? draft.gone : []) {
+			const p = typeof path === "string" ? safePath(path) : null;
+			const have = p ? stored.get(p) : undefined;
+			if (p && have && have.mtime < draft.savedAt && !PROTECTED.has(p) && !put.some((f) => f.path === p)) gone.push(p);
+		}
+		return { put, gone };
 	}
 	function markDirty(paths: Iterable<string>) {
 		revision++;
@@ -131,8 +234,15 @@ export function useProject(session: GuestSession, hooks: ProjectHooks) {
 		return { guest: error ?? (session.ready.value ? "synced" : "queued") };
 	}
 
-	/** Why `p` can't be a file: a folder is there, or a file is where one of its folders would be. */
-	function conflict(p: string): string | null {
+	/**
+	 * Why `p` can't be a file (or a folder): a folder is there, a file is
+	 * where one of its folders would be, or, for a file, Slidev needs a folder there.
+	 */
+	function conflict(p: string, kind: "file" | "folder" = "file"): string | null {
+		if (kind === "file") {
+			const reserved = reservedFolder(p);
+			if (reserved) return reserved;
+		}
 		if ([...files.value.keys()].some((k) => k.startsWith(`${p}/`))) return `${p} is a folder`;
 		for (let d = dirName(p); d; d = dirName(d)) if (files.value.has(d)) return `${d} is a file`;
 		return null;
@@ -143,11 +253,30 @@ export function useProject(session: GuestSession, hooks: ProjectHooks) {
 		triggerRef(files);
 	}
 
-	/** Load the project; returns why the store couldn't be used, if it couldn't. */
+	/**
+	 * Load the project, with what the last page's draft has that the store
+	 * doesn't; returns why the store couldn't be used, if it couldn't.
+	 */
 	async function load(sample: string): Promise<string | undefined> {
 		const r = await store.loadProject(sample);
-		files.value = new Map(r.files.map((f) => [f.path, f]));
+		const stored = new Map(r.files.map((f) => [f.path, f]));
+		const next = new Map(stored);
+		for (const f of r.files) committed.set(f.path, f.bytes);
+		const draft = takeDraft(stored, !!r.problem);
+		for (const p of draft.gone) next.delete(p);
+		const recovered: string[] = [...draft.gone];
+		for (const f of draft.put) {
+			// Not where a folder is now, or under a file.
+			if ([...next.keys()].some((k) => k.startsWith(`${f.path}/`))) continue;
+			let blocked = false;
+			for (let d = dirName(f.path); d; d = dirName(d)) if (next.has(d)) blocked = true;
+			if (blocked) continue;
+			next.set(f.path, f);
+			recovered.push(f.path);
+		}
+		files.value = next;
 		loaded.value = true;
+		if (recovered.length) void persistNow(recovered).catch(reportStoreError);
 		return r.problem;
 	}
 
@@ -249,6 +378,8 @@ export function useProject(session: GuestSession, hooks: ProjectHooks) {
 		if (PROTECTED.has(a)) throw new Error(`${a} can't be renamed`);
 		if (within(b, a)) throw new Error(`${a} can't move into itself`);
 		if (files.value.has(b) || [...files.value.keys()].some((k) => within(k, b))) throw new Error(`${b} exists already`);
+		const reserved = files.value.has(a) ? reservedFolder(b) : null;
+		if (reserved) throw new Error(reserved);
 		for (let d = dirName(b); d; d = dirName(d)) if (files.value.has(d)) throw new Error(`${d} is a file`);
 		const moved = [...files.value.entries()].filter(([k]) => within(k, a));
 		const unsent: Array<[string, Uint8Array]> = [];
@@ -282,6 +413,10 @@ export function useProject(session: GuestSession, hooks: ProjectHooks) {
 		await replacing;
 		const now = Date.now();
 		const next = list.map((f) => ({ path: projectPath(f.path), bytes: f.bytes, hash: "", mtime: now }));
+		for (const f of next) {
+			const reserved = reservedFolder(f.path);
+			if (reserved) throw new Error(reserved);
+		}
 		const before = { files: files.value, folders: folders.value, tabs: [...tabs.value], active: active.value };
 		const keep = new Set(next.map((f) => f.path));
 		for (const t of [...tabs.value]) if (!keep.has(t)) closeTab(t);
@@ -388,6 +523,7 @@ export function useProject(session: GuestSession, hooks: ProjectHooks) {
 		allFiles,
 		save,
 		flushStore,
+		saveDraft,
 		edit,
 		create,
 		put,

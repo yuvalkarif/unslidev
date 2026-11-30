@@ -190,11 +190,14 @@ function showEntry() {
 	openFile(ENTRY);
 	editor.value?.openFile(ENTRY, doc.value);
 }
+// slides.md opens read-only when it isn't UTF-8: the editor then holds no text of it (or a stale
+// one), so nothing that edits the slides may run until it is text again.
+const deckWritable = computed(() => project.isText(ENTRY));
 // Slide actions, the properties panel, deck settings and snippets edit slides.md whatever tab is open:
 // each call switches to it first, so the change lands in its own text and undo history.
 const slidesEditor = computed<EditorApi | undefined>(() => {
 	const e = editor.value;
-	if (!e) return undefined;
+	if (!e || !deckWritable.value) return undefined;
 	return {
 		text: () => (showEntry(), e.text()),
 		applyChanges: (changes, o) => (showEntry(), e.applyChanges(changes, o)),
@@ -202,7 +205,7 @@ const slidesEditor = computed<EditorApi | undefined>(() => {
 		revealLine: (line, focus) => (showEntry(), e.revealLine(line, focus)),
 	};
 });
-const slideActions = useSlideActions({ slides, editor: slidesEditor, activeIndex: editingIndex, ids: { permute: slideIds.permute, refresh: refreshIds } });
+const slideActions = useSlideActions({ slides, editor: slidesEditor, activeIndex: editingIndex, ids: { permute: slideIds.permute, refresh: refreshIds }, writable: deckWritable });
 const { propertiesOpen, propertiesIndex, deckOpen } = slideActions;
 watch(editingIndex, (i) => (propertiesIndex.value = i));
 
@@ -503,11 +506,18 @@ const tone = computed(() => {
 const coarse = matchMedia("(pointer: coarse)").matches;
 
 const onFocus = () => void (ready.value && session.guest.value?.pollFiles());
-const onHide = () => void project.flushStore().catch(() => {});
+// Leaving (a refresh, a closed tab): the draft goes to localStorage now, synchronously; the store's
+// write may not land before the page is gone. A hidden tab can be discarded with no pagehide, so hiding keeps the draft too.
+const onHide = () => {
+	project.saveDraft();
+	void project.flushStore().catch(() => {});
+};
+const onVisibility = () => document.visibilityState === "hidden" && project.saveDraft();
 onMounted(async () => {
 	requestAnimationFrame(syncPanels);
 	window.addEventListener("focus", onFocus);
 	window.addEventListener("pagehide", onHide);
+	document.addEventListener("visibilitychange", onVisibility);
 	try {
 		const problem = await project.load(sample);
 		if (problem) showToast("Opened the copy of slides.md this browser kept", { description: `The project store isn't usable (${problem}), so other files may be missing.`, type: "error" });
@@ -521,6 +531,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
 	window.removeEventListener("focus", onFocus);
 	window.removeEventListener("pagehide", onHide);
+	document.removeEventListener("visibilitychange", onVisibility);
 });
 </script>
 
@@ -557,8 +568,8 @@ onBeforeUnmount(() => {
 								</TabsList>
 								<span class="spacer" />
 								<template v-if="railTab === 'outline'">
-									<IconButton icon="settings" label="Deck settings" small data-testid="deck-settings-button" @click="run('deck-settings')" />
-									<IconButton icon="plus" label="Add slide" :shortcut="SLIDE_SHORTCUTS.add" small data-testid="add-slide" @click="run('add')" />
+									<IconButton icon="settings" label="Deck settings" small data-testid="deck-settings-button" :disabled="!deckWritable" @click="run('deck-settings')" />
+									<IconButton icon="plus" label="Add slide" :shortcut="SLIDE_SHORTCUTS.add" small data-testid="add-slide" :disabled="!deckWritable" @click="run('add')" />
 								</template>
 								<IconButton icon="sidebar" label="Hide side panel" :shortcut="SHORTCUTS.outline" small @click="setOutline(false)" />
 							</header>
@@ -582,6 +593,7 @@ onBeforeUnmount(() => {
 									:editing="editingNo"
 									:shortcuts="SLIDE_SHORTCUTS"
 									:theme-layouts="themeLayouts"
+									:readonly="!deckWritable"
 									@select="(s) => revealSlide(s, false)"
 									@action="(a, i) => slideActions.run(a, i)"
 									@reorder="slideActions.reorder"

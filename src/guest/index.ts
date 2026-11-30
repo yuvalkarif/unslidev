@@ -59,6 +59,13 @@ export interface SlidevGuestOptions {
 const WORK = "/work";
 const LOG = "/tmp/slidev.log";
 const EXIT_MARK = "[slidev exited: ";
+/**
+ * What Slidev logs when it restarts its server in place: a headmatter field
+ * it restarts on (theme, fonts, mdc...), or a setup or config file.
+ */
+const RESTART_LINE = /restarting on config change|changed, restarting|added, restarting/;
+/** After a restore's sync changed the headmatter (or a setup file), how long Slidev has to say it restarts. */
+const RESTART_NOTICE_MS = 10_000;
 /** Bump when the commands, mounts or flags of a fresh boot change: older saves are ignored. */
 // 2: PR #6's restore path (manifest-keyed disks, full digest).
 // 3: Slidev starts with the project synced in and its standard folders made (files.ts).
@@ -130,6 +137,12 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 const mib = (n: number) => `${(n / 2 ** 20).toFixed(0)} MiB`;
 
+/** slides.md's headmatter (its first frontmatter block), as text: what Slidev's config comes from. */
+function headmatter(md: string): string {
+	const m = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(md.replace(/^\uFEFF/, ""));
+	return m ? m[1]! : "";
+}
+
 export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 	const port = opts.port ?? 3030;
 	let vmId = newVmId();
@@ -145,6 +158,8 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 	let stopped = false;
 	/** Set from the log stream when Slidev's wrapper reports its exit. */
 	let slidevExit: string | null = null;
+	/** How many times Slidev has logged a restart of its server (RESTART_LINE). */
+	let restartMarks = 0;
 	/** Set by verifyDisks() when the disk bytes are wrong: waitForServer() gives up at once. */
 	let diskProblem: string | null = null;
 	let cacheMode = opts.cache ?? true;
@@ -205,6 +220,7 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		const pump = async (s: ReadableStream<Uint8Array>, scan: boolean) => {
 			const dec = new TextDecoder();
 			const reader = s.getReader();
+			let partial = "";
 			for (;;) {
 				const { done, value } = await reader.read();
 				if (done) break;
@@ -214,6 +230,14 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 					if (at >= 0) {
 						slidevExit = text.slice(at + EXIT_MARK.length).split("]")[0] ?? "?";
 						if (!stopped && status.phase === "ready" && !restarting) set("error", "Slidev stopped", { error: `slidev exited (${slidevExit}); see the log` });
+					}
+					// Whole lines only: a chunk can end inside one.
+					const lines = (partial + text).split("\n");
+					partial = lines.pop()!.slice(-256);
+					if (lines.some((l) => RESTART_LINE.test(l))) {
+						restartMarks++;
+						// A change Slidev restarts on (the headmatter's theme, say): the preview is down until it is back.
+						if (!stopped && status.phase === "ready" && !restarting) void whileRestarting(waitAfterRestart);
 					}
 				}
 				log(text);
@@ -240,6 +264,37 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 			if (++tries === 3) onSlow?.();
 			await sleep(tries < 20 ? 250 : 1000);
 		}
+	}
+
+	/** Wait until the server Slidev is closing stops answering (at most `limitMs`): a restart closes it before the new one listens. */
+	async function waitServerDown(kernel: WorkerKernel, limitMs: number) {
+		const until = performance.now() + limitMs;
+		while (performance.now() < until && !stopped) {
+			try {
+				const res = await kernel.fetch(`http://localhost:${port}${base()}`, { signal: AbortSignal.timeout(2000) });
+				await res.body?.cancel();
+				if (!res.ok) return;
+			} catch {
+				return;
+			}
+			await sleep(200);
+		}
+	}
+
+	/**
+	 * After a restore's sync: when the synced headmatter (or a setup or
+	 * config file) differs from the saved guest's, Slidev restarts its server
+	 * on it. Wait for that restart, if it comes, so Ready never points the
+	 * preview at a server that is closing.
+	 */
+	async function settleAfterSync(kernel: WorkerKernel, marks: number, maybe: boolean) {
+		if (!maybe) return;
+		const until = performance.now() + RESTART_NOTICE_MS;
+		while (restartMarks === marks && performance.now() < until && !stopped) await sleep(100);
+		if (restartMarks === marks) return;
+		hostLog("[guest] Slidev restarts on the synced deck's config: waiting for it");
+		await waitServerDown(kernel, 10_000);
+		await waitForServer(kernel, 3 * 60_000);
 	}
 
 	/** public/images/manifest.json, or null (none, or unreadable). */
@@ -477,7 +532,12 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 			try {
 				await followLog(k, false);
 				// The saved Slidev had another project: this one first, so the preview never shows that.
-				await syncStarted();
+				const before = await files.readFile(ENTRY).then((b) => headmatter(new TextDecoder().decode(b)), () => null);
+				const marks = restartMarks;
+				const r = await syncStarted();
+				const after = headmatter(new TextDecoder().decode(project.get(ENTRY) ?? new Uint8Array()));
+				const restartFiles = [...r.written, ...r.removed].some((p) => restartsSlidev(p));
+				await settleAfterSync(k, marks, before !== after || restartFiles);
 				await waitForServer(k, 20_000);
 			} catch (e) {
 				const bad = await check;
@@ -635,9 +695,10 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		return restarting;
 	}
 
-	/** Vite restarts its server in place after a config or setup/ change: give it a moment, then wait until it answers. */
+	/** Vite restarts its server in place after a config or setup/ change: wait for the old one to close, then for the new one to answer. */
 	async function waitAfterRestart() {
-		await sleep(1500);
+		await sleep(300);
+		if (vm) await waitServerDown(vm, 3000);
 		if (vm) await waitForServer(vm, 3 * 60_000);
 	}
 
