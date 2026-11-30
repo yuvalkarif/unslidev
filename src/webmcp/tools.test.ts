@@ -47,6 +47,7 @@ function fakeHost(files: Record<string, string> = {}) {
 		status: () => ({ vm: "ready", ready: true, sync: "synced" }),
 		log: () => ["a", "b", "c"],
 		confirm: async (title) => (state.asked.push(title), state.answer),
+		capture: async (no, clicks) => ({ png: "iVBOR", width: 1280, height: 720, no: no ?? state.shown, clicks: clicks ?? 0, clicksTotal: 2 }),
 	};
 	const tools = Object.fromEntries(deckTools(host).map((t) => [t.name, t]));
 	const call = (name: string, input: Record<string, unknown> = {}) => tools[name]!.execute(input);
@@ -180,6 +181,21 @@ describe("deck tools", () => {
 		expect(await call("goto_slide", { slide: 3 })).toEqual({ route: 2 });
 		expect(state.shown).toBe(2);
 		await expect(call("goto_slide", { slide: 2 })).rejects.toThrow(/hidden/);
+	});
+
+	test("screenshot_slide returns the picture with the slide it shows", async () => {
+		const { call } = fakeHost({ "slides.md": "# A\n\n---\nhide: true\n---\n\n# B\n\n---\n\n# C\n" });
+		expect(await call("screenshot_slide", { slide: 3, clicks: 1 })).toEqual({
+			image: { mimeType: "image/png", data: "iVBOR" },
+			slide: 3,
+			route: 2,
+			title: "C",
+			clicks: 1,
+			clicksTotal: 2,
+			size: [1280, 720],
+		});
+		expect(await call("screenshot_slide")).toMatchObject({ slide: 1, route: 1, title: "A" });
+		await expect(call("screenshot_slide", { slide: 2 })).rejects.toThrow(/hidden/);
 	});
 
 	test("read_console returns the end of the log", async () => {

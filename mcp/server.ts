@@ -60,6 +60,17 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
 });
 
 function text(value: unknown) {
+	// screenshot_slide: the picture as an image block, the rest as text.
+	const v = value as { image?: { mimeType?: unknown; data?: unknown } } | null;
+	if (v && typeof v === "object" && v.image && typeof v.image.data === "string" && typeof v.image.mimeType === "string") {
+		const { image, ...rest } = v as { image: { mimeType: string; data: string } };
+		return {
+			content: [
+				{ type: "image" as const, data: image.data, mimeType: image.mimeType },
+				{ type: "text" as const, text: JSON.stringify(rest, null, 2) },
+			],
+		};
+	}
 	return { content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }] };
 }
 

@@ -538,6 +538,13 @@ const deckHost: DeckHost = {
 	goTo,
 	current: () => currentNo.value,
 	status: () => ({ vm: phaseLabel.value, ready: ready.value, sync: sync.value }),
+	async capture(no, clicks) {
+		const p = preview.value;
+		if (!p || !ready.value) throw new Error("The preview isn't up yet: the VM is still starting.");
+		const shot = await p.capture(no, clicks);
+		currentNo.value = shot.no;
+		return shot;
+	},
 	log: () => session.logLines.value,
 	confirm: (title, description) => confirm({ title, description, confirmLabel: "Delete" }),
 };

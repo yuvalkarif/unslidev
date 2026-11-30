@@ -18,7 +18,7 @@ This deck runs in unslidev: the real Slidev dev server (@slidev/cli 53.1.0) in a
 - Edit the project with the page's tools: get_deck, get_slide, update_slide, insert_slide, move_slide, remove_slide for whole slides, and read_file, edit_file, write_file for any file (slides.md, components/*.vue, layouts/*.vue, styles/*.css, setup/*.ts, uno.config.ts). Slidev hot-reloads the preview after each edit.
 - Slides are addressed by their position in slides.md (1-based, hidden slides included), as get_deck lists them. Slide 1's frontmatter is the deck's headmatter.
 - Installed themes: default, seriph, apple-basic, bricks, shibainu. Other themes and addons aren't available. An image from another site shows only if that site sends CORS or Cross-Origin-Resource-Policy headers (the preview is cross-origin isolated). Put images in public/ with write_file when you have their text (SVG), or ask the person to upload them.
-- After an edit, read_console shows the dev server's output: a Vue or markdown compile error shows up there. goto_slide shows a slide in the preview.
+- After an edit, look at it: screenshot_slide returns a picture of the slide as the preview renders it (pass clicks to see v-click steps), and read_console shows the dev server's output, where a Vue or markdown compile error shows up. Slidev in the VM can take several seconds to recompile, so a picture that still shows the old slide may just be early.
 - Edits to slides.md go through the page's editor, so the person can undo each one with Ctrl+Z.
 
 `;
@@ -104,6 +104,19 @@ export const TOOL_DEFS = [
 		name: "goto_slide",
 		description: "Show a slide in the page's preview.",
 		inputSchema: { type: "object", properties: { slide: SLIDE }, required: ["slide"] },
+	},
+	{
+		name: "screenshot_slide",
+		description:
+			"A picture of a slide as the preview renders it now: check layout, overflow, colors and components after an edit. Without `slide`, the slide the preview shows; with it, the preview goes there first. `clicks` shows it after that many clicks (v-click steps), and the result says how many it has. Right after an edit Slidev can take a few seconds to recompile, so a picture that looks like the old slide may just be early: wait and take it again.",
+		inputSchema: {
+			type: "object",
+			properties: {
+				slide: SLIDE,
+				clicks: { type: "integer", minimum: 0, description: "Clicks to apply on that slide (0 by default)." },
+			},
+		},
+		annotations: { untrustedContentHint: true },
 	},
 	{
 		name: "read_file",

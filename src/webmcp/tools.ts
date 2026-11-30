@@ -26,6 +26,8 @@ export interface DeckHost {
 	/** The route number the preview shows. */
 	current(): number;
 	status(): { vm: string; ready: boolean; sync: string };
+	/** A PNG of the preview, at route `no` (and `clicks`) when given. */
+	capture(no?: number, clicks?: number): Promise<{ png: string; width: number; height: number; no: number; clicks: number; clicksTotal: number | null }>;
 	log(): string[];
 	/** Ask the person; resolves false when they refuse. */
 	confirm(title: string, description: string): Promise<boolean>;
@@ -180,6 +182,27 @@ export function deckTools(host: DeckHost): DeckTool[] {
 			if (s.no === null) throw new Error(`Slide ${s.index + 1} is hidden, so the preview can't show it.`);
 			host.goTo(s.no);
 			return { route: s.no };
+		},
+		screenshot_slide: async (input) => {
+			const slides = parseSlides(deck());
+			let no: number | undefined;
+			if (input.slide !== undefined) {
+				const s = slideAt(slides, input);
+				if (s.no === null) throw new Error(`Slide ${s.index + 1} is hidden, so the preview can't show it.`);
+				no = s.no;
+			}
+			const clicks = typeof input.clicks === "number" ? Math.max(0, Math.floor(input.clicks)) : undefined;
+			const shot = await host.capture(no, clicks);
+			const s = slides.find((x) => x.no === shot.no);
+			return {
+				image: { mimeType: "image/png", data: shot.png },
+				slide: s ? s.index + 1 : null,
+				route: shot.no,
+				title: s?.title || null,
+				clicks: shot.clicks,
+				clicksTotal: shot.clicksTotal,
+				size: [shot.width, shot.height],
+			};
 		},
 		read_file: async (input) => {
 			const p = path(input);

@@ -8,6 +8,7 @@
 // 2. One session reads the skill and adds a two-column slide with notes.
 // 3. Two sessions at once: one edits the cover, one writes a component and
 //    uses it. The second relay joins the first one's hub.
+// 4. One session takes a screenshot and says what's on the slide.
 // The checks read the editor, the outline and the guest's preview, not the
 // agent's own account of what it did.
 import { spawn } from "node:child_process";
@@ -142,6 +143,14 @@ try {
 	await page.waitForTimeout(1500);
 	await shot(page, "3-cover");
 	log("cover shows the new heading");
+
+	// ---- what the agent sees
+	const seen = await claude(
+		"session 4",
+		"In my unslidev deck, take a screenshot of the slide titled 'Badges' and tell me, in one short sentence, the background color of the pill on it and the text inside it. Answer only from the picture.",
+	);
+	if (seen.is_error || !/green/i.test(seen.result) || !/agent-made/i.test(seen.result)) throw new Error(`session 4 didn't see the pill: ${seen.result}`);
+	log("session 4 saw the green agent-made pill in its screenshot");
 	if (errors.length) log("page errors:", errors);
 	log("PASS");
 } catch (e) {

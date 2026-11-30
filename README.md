@@ -138,10 +138,12 @@ claude ── stdio ── unslidev-mcp ── ws://localhost:7330/page ── t
 - **Tools.** `get_slidev_skill` (Slidev's own agent skill, vendored from
   slidevjs/slidev in `src/webmcp/slidev-skill/`, with notes on what differs
   here), `get_deck`, `get_slide`, `update_slide`, `insert_slide`,
-  `move_slide`, `remove_slide`, `goto_slide`, `read_file`, `edit_file`,
+  `move_slide`, `remove_slide`, `goto_slide`, `screenshot_slide`, `read_file`, `edit_file`,
   `write_file`, `delete_file`, `read_console` and `list_decks`. Edits to
   `slides.md` go through the editor, so each one is a single Ctrl+Z, and
-  `delete_file` asks you in the page first. Slidev's own MCP server
+  `delete_file` asks you in the page first. `screenshot_slide` draws the
+  preview's slide to a PNG from its DOM (modern-screenshot, with the theme's
+  fonts inlined), so the agent sees what you see without a screen-share prompt. Slidev's own MCP server
   (`/__mcp`) isn't forwarded: it writes `slides.md` in the VM, where an edit
   you haven't synced yet would overwrite it.
 - **Several sessions.** Each MCP client starts its own relay. The first one
