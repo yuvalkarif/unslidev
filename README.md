@@ -9,7 +9,7 @@ Try it at **https://yuvalkarif.github.io/unslidev/**. It needs Chrome or Edge
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
-  <img alt="The unslidev editor with the slide list, slides.md in CodeMirror, and the Slidev preview showing the cover slide" src="docs/screenshot-light.png">
+  <img alt="The unslidev editor with the Files and Slides rail, the slides.md tab in CodeMirror, and the Slidev preview with its slide and click controls showing the cover slide" src="docs/screenshot-light.png">
 </picture>
 
 There is no backend. The page boots Alpine Linux in a Web Worker, mounts a
