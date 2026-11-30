@@ -7,4 +7,6 @@ declare module "*.vue" {
 
 interface ImportMetaEnv {
 	readonly VITE_IMAGES_BASE?: string;
+	/** Google Analytics 4 measurement ID (src/analytics.ts). */
+	readonly VITE_GA_ID?: string;
 }

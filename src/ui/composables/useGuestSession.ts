@@ -1,6 +1,7 @@
 // Owns the SlidevGuest: boot, status/log streams, and the debounced
 // editor -> guest sync of each project file.
 import { computed, onBeforeUnmount, reactive, ref, shallowRef } from "vue";
+import { track } from "../../analytics.ts";
 import type { GuestPhase, GuestStatus, ProjectFiles, SlidevGuest } from "../../guest/types.ts";
 import { fromUtf8 } from "../../project/hash.ts";
 import { ENTRY } from "../../project/paths.ts";
@@ -63,6 +64,10 @@ export function useGuestSession(options: { mock: boolean; onGuest?: (g: SlidevGu
 	}
 
 	function onStatus(s: GuestStatus) {
+		if (!options.mock && s.phase !== status.value.phase) {
+			if (s.phase === "ready") track("vm_ready", { boot_seconds: Math.round(s.elapsedMs / 1000) });
+			if (s.phase === "error") track("vm_error", { phase: status.value.phase });
+		}
 		status.value = { ...s };
 		if (phaseAt[s.phase] === undefined) phaseAt[s.phase] = s.elapsedMs;
 		if (s.phase === "ready") void flush();
@@ -210,6 +215,7 @@ export function useGuestSession(options: { mock: boolean; onGuest?: (g: SlidevGu
 			unsupported.value = browserSupport();
 			if (unsupported.value.length) {
 				stopTicker();
+				track("browser_unsupported", { jspi: typeof (globalThis.WebAssembly as { Suspending?: unknown } | undefined)?.Suspending === "function", isolated: globalThis.crossOriginIsolated, service_worker: "serviceWorker" in navigator });
 				status.value = { phase: "error", message: "This browser can't run the VM", error: unsupported.value.join(" "), elapsedMs: 0 };
 				return;
 			}
@@ -236,6 +242,7 @@ export function useGuestSession(options: { mock: boolean; onGuest?: (g: SlidevGu
 
 	function fail(e: unknown, message: string) {
 		const error = e instanceof Error ? e.message : String(e);
+		if (!options.mock && status.value.phase !== "error") track("vm_error", { phase: status.value.phase });
 		stopTicker();
 		status.value = { phase: "error", message, error, elapsedMs: status.value.elapsedMs || performance.now() - startedAt.value };
 		note(`${message}: ${error}`);
