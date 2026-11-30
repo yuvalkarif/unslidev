@@ -10,6 +10,8 @@
 // meanwhile, or for a slide the dev server doesn't have yet (the cursor moved
 // into a slide that was just typed and HMR hasn't delivered it), stay pending
 // and are retried until they land or PENDING_MS passes.
+// A load that comes back as an error (the relay's 502 while Slidev restarts
+// its server, say) mounts the iframe again, a few times, a little later each.
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { SlidevGuest } from "../../guest/types.ts";
 import { layoutNamesFromModule, layoutsModuleUrl } from "../layouts.ts";
@@ -31,6 +33,9 @@ const RETRY_MS = 400;
 // The load event fires long before Slidev mounts under emulation; only after
 // this long without an answer do we treat the page as "not a Slidev app".
 const MOUNT_GRACE_MS = 45_000;
+/** Loads that failed (an error status, or the relay's plain-text answer) are tried again this many times, this far apart. */
+const ERROR_RETRIES = 6;
+const errorDelay = (n: number) => Math.min(8000, 1000 * 2 ** n);
 
 const frame = ref<HTMLIFrameElement>();
 const src = ref("");
@@ -41,6 +46,10 @@ let graceTimer: ReturnType<typeof setTimeout> | undefined;
 let target = 1;
 let pending: { no: number; until: number } | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
+/** A new iframe element for the same URL: setting `src` to the URL it has already reloads nothing. */
+const mount = ref(0);
+let errors = 0;
+let errorTimer: ReturnType<typeof setTimeout> | undefined;
 
 function urlFor(no: number) {
 	return props.guest!.previewUrl(`/${no}?embedded=true`);
@@ -50,7 +59,28 @@ function setSrc(url: string) {
 	live.value = false;
 	graceOver.value = false;
 	if (graceTimer) clearTimeout(graceTimer);
+	if (errorTimer) clearTimeout(errorTimer);
+	if (url && url === src.value) mount.value++;
 	src.value = url;
+}
+/** A fresh start (ready again, or the user's reload): failed loads get their retries back. */
+function resetErrors() {
+	errors = 0;
+	if (errorTimer) clearTimeout(errorTimer);
+}
+
+/** Whether the document the iframe loaded is an error: a 5xx status, or the relay's text/plain answer. */
+function loadFailed(): boolean {
+	try {
+		const w = frame.value?.contentWindow;
+		const doc = frame.value?.contentDocument;
+		if (!w || !doc) return false;
+		const entry = w.performance?.getEntriesByType?.("navigation")[0] as (PerformanceNavigationTiming & { responseStatus?: number }) | undefined;
+		if (typeof entry?.responseStatus === "number" && entry.responseStatus >= 500) return true;
+		return doc.contentType === "text/plain";
+	} catch {
+		return false; // not same-origin: nothing to tell
+	}
 }
 
 interface SlidevNav {
@@ -108,16 +138,33 @@ function settle(no: number) {
 }
 
 function reload() {
+	resetErrors();
 	if (props.ready && props.guest) setSrc(urlFor(target));
 }
 
 watch(
 	() => [props.ready, props.guest] as const,
-	([ready]) => setSrc(ready && props.guest ? urlFor(target) : ""),
+	([ready]) => {
+		resetErrors();
+		setSrc(ready && props.guest ? urlFor(target) : "");
+	},
 );
 
 function onLoad() {
 	if (!src.value) return;
+	if (loadFailed()) {
+		if (errors < ERROR_RETRIES) {
+			const url = src.value;
+			if (errorTimer) clearTimeout(errorTimer);
+			errorTimer = setTimeout(() => {
+				if (props.ready && props.guest && src.value === url) setSrc(urlFor(target));
+			}, errorDelay(errors++));
+		} else {
+			loaded.value = true;
+			graceOver.value = true; // out of retries: show the error page itself
+		}
+		return;
+	}
 	loaded.value = true;
 	unblackLetterbox();
 	if (graceTimer) clearTimeout(graceTimer);
@@ -212,6 +259,7 @@ function onMessage(e: MessageEvent) {
 	reportClicks(d.navState.clicks);
 	if (!live.value && pending) pending.until = performance.now() + PENDING_MS; // requests made while loading still count
 	live.value = true;
+	errors = 0;
 	const no = d.navState.no;
 	if (typeof no !== "number") return;
 	if (pending && performance.now() < pending.until && pending.no !== no) {
@@ -226,6 +274,7 @@ onBeforeUnmount(() => {
 	window.removeEventListener("message", onMessage);
 	if (retryTimer) clearTimeout(retryTimer);
 	if (graceTimer) clearTimeout(graceTimer);
+	if (errorTimer) clearTimeout(errorTimer);
 });
 
 defineExpose({ navigate: (no: number) => navigate(no), reload, report: () => reportClicks(), next: () => step("next"), prev: () => step("prev"), setDark, layouts });
@@ -234,6 +283,7 @@ defineExpose({ navigate: (no: number) => navigate(no), reload, report: () => rep
 <template>
 	<iframe
 		v-if="src"
+		:key="mount"
 		ref="frame"
 		class="preview-frame"
 		:src="src"

@@ -21,12 +21,12 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function projectActions(project: Project, toast: Toast, open: (path: string, focus?: boolean) => void) {
 	const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
-	const validName = (dir: string) => (v: string) => {
+	const validName = (dir: string, kind: "file" | "folder" = "file") => (v: string) => {
 		if (!v) return "Enter a name";
 		const p = safePath(join(dir, v));
 		if (!p) return "Use a path inside the project, without .. or node_modules";
 		if (project.files.value.has(p) || project.paths.value.some((x) => x.startsWith(`${p}/`))) return `${p} exists already`;
-		return project.conflict(p);
+		return project.conflict(p, kind);
 	};
 
 	async function createFile(dir = "") {
@@ -48,7 +48,7 @@ export function projectActions(project: Project, toast: Toast, open: (path: stri
 	}
 
 	async function createFolder(dir = "") {
-		const name = await prompt({ title: "New folder", label: "Folder name", placeholder: "components", confirmLabel: "Create", validate: validName(dir) });
+		const name = await prompt({ title: "New folder", label: "Folder name", placeholder: "components", confirmLabel: "Create", validate: validName(dir, "folder") });
 		if (!name) return;
 		try {
 			await project.mkdir(join(dir, name));
@@ -65,7 +65,7 @@ export function projectActions(project: Project, toast: Toast, open: (path: stri
 			value: path,
 			confirmLabel: "Rename",
 			selectStem: true,
-			validate: (v) => (v === path ? null : validName("")(v)),
+			validate: (v) => (v === path ? null : validName("", project.files.value.has(path) ? "file" : "folder")(v)),
 		});
 		if (!to || to === path) return;
 		try {

@@ -1252,6 +1252,128 @@ for (const [name, sabotage] of [
 	await context.close();
 }
 
+// ---------------------------------------------------------------- review fixes (#8)
+const storedFile = (page, path) => page.evaluate((p) => new Promise((resolve, reject) => {
+	const req = indexedDB.open("unslidev-projects", 1);
+	req.onerror = () => reject(req.error);
+	req.onsuccess = () => {
+		const r = req.result.transaction("files").objectStore("files").get(p);
+		r.onsuccess = () => { resolve(r.result ? [...r.result.bytes] : null); req.result.close(); };
+		r.onerror = () => reject(r.error);
+	};
+}), path);
+const putStored = (page, path, bytes) => page.evaluate(({ p, b }) => new Promise((resolve, reject) => {
+	const req = indexedDB.open("unslidev-projects", 1);
+	req.onsuccess = () => {
+		const t = req.result.transaction("files", "readwrite");
+		t.objectStore("files").put({ path: p, bytes: new Uint8Array(b), hash: "", mtime: Date.now() });
+		t.oncomplete = () => { req.result.close(); resolve(); };
+		t.onerror = () => reject(t.error);
+	};
+}), { p: path, b: bytes });
+
+{
+	const { context, page } = await storePage();
+	const latin1 = [...new TextEncoder().encode("---\ntitle: Caf"), 0xe9, ...new TextEncoder().encode("\n---\n\n# Caf"), 0xe9, 0x0a];
+	await check("a read-only slides.md: slide actions are off and never write the hidden editor's text", async () => {
+		await readyIn(page);
+		await putStored(page, "slides.md", latin1);
+		await page.reload();
+		await readyIn(page);
+		await page.getByTestId("binary-view").waitFor();
+		await page.getByTestId("rail-outline").click();
+		assert((await page.getByTestId("add-slide").getAttribute("aria-disabled")) === "true", "Add slide is enabled");
+		await page.getByTestId("add-slide").click({ force: true });
+		await page.keyboard.press("Control+Enter");
+		await page.keyboard.press("Control+Shift+D");
+		await page.waitForTimeout(800);
+		const stored = await storedFile(page, "slides.md");
+		assert(JSON.stringify(stored) === JSON.stringify(latin1), `the store has ${new TextDecoder().decode(new Uint8Array(stored ?? []))}`);
+		const guest = await page.evaluate(() => [...(window.__mockFs.get("slides.md") ?? [])]);
+		assert(JSON.stringify(guest) === JSON.stringify(latin1), `the guest has ${new TextDecoder().decode(new Uint8Array(guest))}`);
+	});
+	await context.close();
+}
+
+{
+	// SHA-256 slowed down: the store can't commit before the reload starts.
+	const { context, page } = await storePage({ slowDigestMs: 400 });
+	await check("refreshing right after typing keeps the edit (slides.md and another file)", async () => {
+		await readyIn(page);
+		await newFile(page, "notes.txt");
+		await page.keyboard.insertText("first");
+		await page.waitForFunction(() => new TextDecoder().decode(window.__mockFs.get("notes.txt") ?? new Uint8Array()) === "first", null, { timeout: 5000 });
+		await page.waitForTimeout(1500);
+		await page.keyboard.insertText(" NOTES-FAST");
+		await page.locator('[data-testid="file-tabs"] [data-path="slides.md"]').click();
+		await page.locator(".cm-content").click();
+		await page.keyboard.press("Control+Home");
+		await page.keyboard.insertText("FAST-MARKER\n");
+		await page.reload();
+		await page.locator(".cm-content").waitFor();
+		await page.waitForFunction(() => document.querySelector(".cm-content")?.textContent?.includes("FAST-MARKER"), null, { timeout: 3000 });
+		await page.locator('[data-testid="file-tree"] [data-path="notes.txt"] .row').first().click();
+		await page.waitForFunction(() => document.querySelector(".cm-content")?.textContent === "first NOTES-FAST", null, { timeout: 3000 });
+		// And it reaches the store, so the draft isn't needed again.
+		await page.waitForTimeout(1500);
+		const stored = new TextDecoder().decode(new Uint8Array((await storedFile(page, "slides.md")) ?? []));
+		assert(stored.startsWith("FAST-MARKER\n"), `the store has ${JSON.stringify(stored.slice(0, 40))}`);
+	});
+	await check("an older draft doesn't win over what the store has", async () => {
+		await page.evaluate(() => localStorage.setItem("unslidev:drafts", JSON.stringify({ savedAt: 1, files: { "slides.md": { text: "# Stale draft\n", mtime: 1 } }, gone: ["notes.txt"] })));
+		await page.reload();
+		await page.locator(".cm-content").waitFor();
+		await page.waitForTimeout(300);
+		const text = await page.locator(".cm-content").innerText();
+		assert(text.includes("FAST-MARKER") && !text.includes("Stale draft"), `the editor shows ${JSON.stringify(text.slice(0, 60))}`);
+		assert(await page.locator('[data-testid="file-tree"] [data-path="notes.txt"]').count(), "the stale draft deleted notes.txt");
+	});
+	await context.close();
+}
+
+{
+	const { context, page } = await storePage();
+	const enc = (t) => new TextEncoder().encode(t);
+	await check("Slidev's folders can't become files: create, rename and import refuse", async () => {
+		await readyIn(page);
+		await page.getByRole("button", { name: "New file", exact: true }).click();
+		await page.getByTestId("prompt-input").fill("components");
+		await page.getByTestId("prompt-confirm").click();
+		await page.getByText(/components is a folder Slidev uses/).first().waitFor({ timeout: 5000 });
+		await page.keyboard.press("Escape");
+		await page.locator(".prompt-dialog").waitFor({ state: "detached" });
+		await newFile(page, "notes.txt");
+		await treeAction(page, "notes.txt", "Rename…");
+		await page.getByTestId("prompt-input").fill("layouts");
+		await page.getByTestId("prompt-confirm").click();
+		await page.getByText(/layouts is a folder Slidev uses/).first().waitFor({ timeout: 5000 });
+		await page.keyboard.press("Escape");
+		await page.locator(".prompt-dialog").waitFor({ state: "detached" });
+		await page.locator('[aria-label="Import a project zip"] input[type=file]').setInputFiles({ name: "deck.zip", mimeType: "application/zip", buffer: Buffer.from(zipSync({ "slides.md": enc("# A\n"), styles: enc("x") })) });
+		await page.getByText(/styles is a folder Slidev uses/).first().waitFor({ timeout: 5000 });
+		assert(!(await page.getByRole("alertdialog").count()), "the import was offered");
+		assert(!(await page.evaluate(() => window.__mockFs.has("components") || window.__mockFs.has("layouts") || window.__mockFs.has("styles"))), "the guest got a reserved name as a file");
+		// A file inside the folder, or a same-named file deeper down, is fine.
+		await newFile(page, "pages/components");
+	});
+
+	await check("a CRLF file changed in the guest isn't echoed back as LF", async () => {
+		await newFile(page, "crlf.txt");
+		await page.waitForFunction(() => window.__mockFs.has("crlf.txt"));
+		const writes = await page.evaluate(() => window.__mockWrites);
+		await page.evaluate(() => window.__mockGuestWrite("crlf.txt", "one\r\ntwo\r\n"));
+		await page.waitForFunction(() => document.querySelector(".cm-content")?.textContent?.includes("two"), null, { timeout: 3000 });
+		await page.waitForTimeout(1200);
+		const guest = await page.evaluate(() => new TextDecoder().decode(window.__mockFs.get("crlf.txt")));
+		assert(guest === "one\r\ntwo\r\n", `the guest has ${JSON.stringify(guest)}`);
+		const stored = new TextDecoder().decode(new Uint8Array((await storedFile(page, "crlf.txt")) ?? []));
+		assert(stored === "one\r\ntwo\r\n", `the store has ${JSON.stringify(stored)}`);
+		assert((await page.evaluate(() => window.__mockWrites)) === writes, "slides.md was written");
+		assert(!(await page.getByTestId("sync-state").innerText()).includes("Editing"), "the change counts as an edit");
+	});
+	await context.close();
+}
+
 // ---------------------------------------------------------------- unsupported
 {
 	const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });

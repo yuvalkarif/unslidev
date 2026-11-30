@@ -4,7 +4,7 @@
 // same embed protocol as Slidev (postMessage {target:"slidev", type:"navigate"}
 // in, {target:"slidev", navState} out, plus window.__slidev__.nav).
 import { sha256Hex, toBytes } from "../project/hash.ts";
-import { ENTRY, IMAGE_FILES, projectPath, within } from "../project/paths.ts";
+import { ENTRY, IMAGE_FILES, projectPath, reservedFolder, within } from "../project/paths.ts";
 import type { GuestFileChange, GuestPhase, GuestStatus, GuestTerminal, SlidevGuest } from "./types.ts";
 
 declare global {
@@ -235,6 +235,7 @@ export function createMockGuest(): SlidevGuest {
 		async syncProject(files) {
 			await tick();
 			if (window.__mockSyncFail) throw new Error(window.__mockSyncFail);
+			for (const p of files.keys()) { const r = reservedFolder(p); if (r) throw new Error(r); }
 			const written: string[] = [], removed: string[] = [];
 			for (const [p, b] of files) {
 				const old = fs.get(p);

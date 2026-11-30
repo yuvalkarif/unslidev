@@ -31,6 +31,9 @@ export const SLIDE_SHORTCUTS = {
 	delete: "mod+shift+backspace",
 } as const;
 
+/** Every action here changes slides.md (or opens a panel that does). */
+const SLIDE_ACTIONS = new Set(["add", "duplicate", "move-up", "move-down", "move-top", "move-bottom", "toggle-hide", "delete", "properties", "deck-settings"]);
+
 export function useSlideActions(opts: {
 	slides: ComputedRef<SlideInfo[]>;
 	editor: Readonly<Ref<EditorApi | undefined>>;
@@ -38,15 +41,25 @@ export function useSlideActions(opts: {
 	activeIndex: Ref<number>;
 	/** Told how slides move, so outline rows keep their identity. `refresh` applies a move that left the text as it was. */
 	ids?: { permute(from: (number | null)[]): void; refresh(): void };
+	/** Whether slides.md can be edited: false while it opens read-only (not UTF-8), and every action that changes it is off. */
+	writable?: Readonly<Ref<boolean>>;
 }) {
 	const { show: toast } = useToast();
 	const propertiesOpen = ref(false);
 	const propertiesIndex = ref(0);
 	const deckOpen = ref(false);
 
+	const writable = () => opts.writable?.value ?? true;
+	/** False, after saying why, when slides.md is read-only. */
+	function canEdit(): boolean {
+		if (writable()) return true;
+		toast("slides.md is read-only", { description: "It isn't UTF-8 text, so the editor won't rewrite it. Replace it with a UTF-8 copy to edit the slides.", type: "info" });
+		return false;
+	}
+
 	function apply(op: (text: string) => OpResult, focus = false): OpResult | undefined {
 		const editor = opts.editor.value;
-		if (!editor) return;
+		if (!editor || !canEdit()) return;
 		// Offsets must be into the editor's text, which can differ from what was loaded (CRLF).
 		const before = editor.text();
 		let r: OpResult;
@@ -80,6 +93,7 @@ export function useSlideActions(opts: {
 	}
 
 	function openProperties(index = opts.activeIndex.value) {
+		if (!canEdit()) return;
 		propertiesIndex.value = Math.max(0, Math.min(index, opts.slides.value.length - 1));
 		propertiesOpen.value = true;
 	}
@@ -87,6 +101,9 @@ export function useSlideActions(opts: {
 	/** Runs a slide, deck or snippet action; false when the action isn't one of these. */
 	function run(action: string, index = opts.activeIndex.value): boolean {
 		const n = opts.slides.value.length;
+		if (SLIDE_ACTIONS.has(action) || action.startsWith("layout:") || action.startsWith("snippet:")) {
+			if (!canEdit()) return true;
+		}
 		if (action.startsWith("layout:")) {
 			apply((t) => insertSlide(t, index, newSlideFor(action.slice(7))));
 			return true;
@@ -145,7 +162,8 @@ export function useSlideActions(opts: {
 	const paletteActions = computed<PaletteAction[]>(() => {
 		const i = opts.activeIndex.value;
 		const n = opts.slides.value.length;
-		return [
+		const off = !writable();
+		const list: PaletteAction[] = [
 			{ value: "add", label: "Add a slide after this one", icon: "plus", group: "Slide", shortcut: SLIDE_SHORTCUTS.add, keywords: ["new", "insert"] },
 			{
 				value: "duplicate",
@@ -214,6 +232,7 @@ export function useSlideActions(opts: {
 				keywords: ["snippet", ...s.keywords],
 			})),
 		];
+		return off ? list.map((a) => ({ ...a, disabled: true })) : list;
 	});
 
 	const shortcutItems = [

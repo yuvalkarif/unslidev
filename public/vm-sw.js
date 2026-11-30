@@ -31,15 +31,16 @@
 // The page may send a few chunks ahead (credits, preview.ts), so a chunk
 // is not a round trip each.
 //
-// One cache: the guest's immutable responses (Vite's prebundled
-// dependencies and other `?v=<hash>` modules it sends with
-// "Cache-Control: immutable") go into the Cache API under their full URL,
+// One cache: Vite's prebundled dependencies (under /node_modules/.vite/,
+// sent with "Cache-Control: immutable") go into the Cache API under their full URL,
 // vmId included, and later requests for them are answered from there. A
 // restored guest keeps its vmId, so a reload or a later visit skips the
 // relay for most of the preview's modules. A response synthesized here never
 // reaches the HTTP cache, so without this every module went through the
 // guest again. Nothing else is cached: not documents, not slides.md, not
-// Slidev's or Vite's own virtual modules, whose content follows edits. Each
+// Slidev's or Vite's own virtual modules, and not the project's own modules,
+// even with a `?v=` (Vite adds the deps' hash to a user module too, and that
+// file's content follows edits, not the hash). Each
 // entry is stored with its request and keeps the guest's Vary, so the Cache
 // API matches only a request with the same values of those headers. When a
 // page boots a fresh guest it drops the entries of vmIds that no tab runs
@@ -77,8 +78,8 @@ const SHIM = `${BASE}vm-ws.js`;
 const SNIFF_BYTES = 1024;
 /** The cache of immutable guest responses. */
 const VM_CACHE = "unslidev-vm";
-/** Never cached, whatever the guest says: the deck, and the virtual modules that follow it. */
-const LIVE = /^\/(?:@slidev|@vite|@id\/__x00__)\/|slides\.md|__x00__/;
+/** The only paths cached (under the prefix): Vite's optimized dependencies, named after their content's hash. */
+const OPTIMIZED = /^\/node_modules\/\.vite\/[^?]*$/;
 
 // A new vm-sw.js takes over at once: the relay's messages stay compatible.
 self.addEventListener("install", () => { self.skipWaiting(); });
@@ -142,7 +143,7 @@ async function relay(event, vmId, port, path) {
 	if (port < 1 || port > 65535) return text(400, `Bad port in ${prefix}/`);
 	// Only under the prefix: the key (the request's URL) then holds the vmId.
 	const cacheable = req.method === "GET" && req.mode !== "navigate" && !req.headers.has("range") &&
-		path.startsWith(`${prefix}/`) && new URL(req.url).pathname.startsWith(`${prefix}/`) && !LIVE.test(path.slice(prefix.length).split("?")[0]);
+		path.startsWith(`${prefix}/`) && new URL(req.url).pathname.startsWith(`${prefix}/`) && OPTIMIZED.test(path.slice(prefix.length).split("?")[0]);
 	if (cacheable) {
 		const hit = await caches.open(VM_CACHE).then((c) => c.match(req)).catch(() => undefined);
 		if (hit) return hit;

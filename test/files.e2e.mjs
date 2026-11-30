@@ -46,6 +46,27 @@ try {
 	await frame.getByText("Hello, unslidev").first().waitFor({ timeout: 8 * 60_000 });
 	log("guest ready");
 
+	// A restore whose deck config differs from the saved guest's: Slidev restarts its
+	// server on the synced headmatter, and the preview must still come up once it is Ready.
+	const logHas = (text) => page.evaluate((t) => document.body.textContent.includes(t), text);
+	await page.waitForFunction(() => document.body.textContent.includes("saved the warm guest"), null, { timeout: 10 * 60_000, polling: 1000 });
+	log("the warm guest is saved");
+	const mdc = page.locator(".cm-line", { hasText: /^mdc: true$/ }).first();
+	await mdc.click();
+	await page.keyboard.press("End");
+	for (let i = 0; i < 4; i++) await page.keyboard.press("Backspace");
+	await page.keyboard.insertText("false");
+	await page.waitForFunction(() => document.querySelector('[data-testid="sync-state"]')?.textContent?.includes("Synced"), null, { timeout: 60_000 });
+	await ready();
+	await page.waitForTimeout(1000);
+	await page.reload();
+	await page.locator(".cm-editor .cm-content").waitFor();
+	await ready();
+	if (!(await logHas("restored the guest saved"))) throw new Error("the reload booted fresh instead of restoring the saved guest");
+	await frame.getByText("Hello, unslidev").first().waitFor({ timeout: 90_000 });
+	log(`after a restore with a changed config${(await logHas("restarting on config change")) ? " (Slidev restarted)" : ""}, the preview shows the deck`);
+	await shot(page, "0-restore-config");
+
 	// components/Foo.vue from the tree.
 	await page.getByRole("button", { name: "New file", exact: true }).click();
 	await page.getByTestId("prompt-input").fill("components/Foo.vue");
