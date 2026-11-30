@@ -33,7 +33,7 @@ export const SLIDE_SHORTCUTS = {
 
 export function useSlideActions(opts: {
 	slides: ComputedRef<SlideInfo[]>;
-	editor: Ref<EditorApi | undefined>;
+	editor: Readonly<Ref<EditorApi | undefined>>;
 	/** The slide the cursor is in, or the one selected in the outline. */
 	activeIndex: Ref<number>;
 	/** Told how slides move, so outline rows keep their identity. `refresh` applies a move that left the text as it was. */

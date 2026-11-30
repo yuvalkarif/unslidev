@@ -22,7 +22,10 @@
 // the next start() restores that instead of booting, which turns minutes
 // into seconds. A restore that fails falls back to a fresh boot.
 import { checkSupport, createKernel, decodeSnapshot, encodeSnapshot, webCpuBlocker, type BootProgress, type CreateKernelOptions, type KernelSnapshot, type Subprocess, type WorkerKernel } from "unkernel";
-import type { GuestPhase, GuestStatus, SlidevGuest } from "./types.ts";
+import type { GuestPhase, GuestStatus, GuestTerminal, ProjectFiles, SlidevGuest } from "./types.ts";
+import { createGuestFiles } from "./files.ts";
+import { ENTRY, projectPath, restartsSlidev, within } from "../project/paths.ts";
+import { toBytes } from "../project/hash.ts";
 import { newVmId, servePreview, type PreviewServer } from "./preview.ts";
 import * as diskcache from "./diskcache.ts";
 import * as snapcache from "./snapcache.ts";
@@ -54,11 +57,12 @@ export interface SlidevGuestOptions {
 }
 
 const WORK = "/work";
-const SLIDES = `${WORK}/slides.md`;
 const LOG = "/tmp/slidev.log";
 const EXIT_MARK = "[slidev exited: ";
 /** Bump when the commands, mounts or flags of a fresh boot change: older saves are ignored. */
-const SNAP_FORMAT = 2;
+// 2: PR #6's restore path (manifest-keyed disks, full digest).
+// 3: Slidev starts with the project synced in and its standard folders made (files.ts).
+const SNAP_FORMAT = 3;
 const PATH = "/opt/slidev/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 /** A saved guest could not be used: boot fresh. */
@@ -151,14 +155,14 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 	/** The lock "kw-vm-<vmId>" of the guest this page runs (or restores): held until teardown(). */
 	let vmLock: Release | null = null;
 
-	// writeSlides(): the newest markdown wins; writes run one at a time, and a
-	// burst of calls while one is in flight ends in a single write of the last.
-	let latest = "";
-	let version = 0;
-	let written = 0;
 	let mounted = false;
-	let writer: Promise<void> | null = null;
-	const waiters: Array<{ v: number; resolve: () => void; reject: (e: unknown) => void }> = [];
+	/** The project as the page last gave it (start(), writes, removes, renames): what a boot syncs into /work. */
+	let project = new Map<string, Uint8Array>();
+	/** A terminal was opened: the guest's state is the user's now, so it is not saved as the warm VM. */
+	let terminalUsed = false;
+	let restarting: Promise<void> | null = null;
+	/** A snapshot being taken: a terminal waits for it, so its shell is never in the warm VM. */
+	let snapshotting: Promise<unknown> | null = null;
 
 	const set = (phase: GuestPhase, message: string, extra: Partial<GuestStatus> = {}) => {
 		status = { phase, message, elapsedMs: t0 ? Math.round(performance.now() - t0) : 0, ...extra };
@@ -169,52 +173,30 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 	};
 	const hostLog = (msg: string) => log(`${msg}\n`);
 
-	async function sh(cmd: string, input?: string) {
+	async function sh(cmd: string, input?: string | Uint8Array) {
 		if (!vm) throw new Error("the guest is not running");
 		return vm.exec("sh", ["-c", cmd], { user: "root", cwd: "/", input });
 	}
 
-	async function mustSh(what: string, cmd: string, input?: string) {
+	async function mustSh(what: string, cmd: string, input?: string | Uint8Array) {
 		const r = await sh(cmd, input);
 		if (r.exitCode !== 0) throw new Error(`${what} failed (exit ${r.exitCode ?? `signal ${r.signal}`}): ${(r.stderr || r.stdout).trim()}`);
 		return r;
 	}
 
-	function settle(upTo: number, err?: unknown) {
-		for (let i = waiters.length - 1; i >= 0; i--) {
-			const w = waiters[i]!;
-			if (w.v > upTo) continue;
-			waiters.splice(i, 1);
-			if (err !== undefined) w.reject(err);
-			else w.resolve();
-		}
-	}
-
-	async function writeLoop() {
-		while (mounted && vm && written < version) {
-			const v = version, md = latest;
-			try {
-				// Write beside it, then rename over it: Slidev's watcher never reads a half-written file.
-				await mustSh("writing slides.md", `cat > ${WORK}/.slides.md.tmp && mv -f ${WORK}/.slides.md.tmp ${SLIDES}`, md);
-				written = v;
-				settle(v);
-			} catch (e) {
-				written = v; // this version is lost; later ones still go
-				settle(v, e);
-			}
-		}
-	}
-
-	/** Resolves once everything given to writeSlides() so far is in the guest. */
-	function flushed(): Promise<void> {
-		if (written >= version) return Promise.resolve();
-		return new Promise((resolve, reject) => waiters.push({ v: version, resolve, reject }));
-	}
-
-	function kick() {
-		if (writer || !mounted) return;
-		writer = writeLoop().finally(() => { writer = null; if (mounted && written < version) kick(); });
-	}
+	const files = createGuestFiles({
+		exec: ((file: string, args: string[], o?: object) => {
+			if (!vm) return Promise.reject(new Error("the guest is not running"));
+			return vm.exec(file, args, o as never);
+		}) as Parameters<typeof createGuestFiles>[0]["exec"],
+		spawn: (file, args) => {
+			if (!vm) return Promise.reject(new Error("the guest is not running"));
+			return vm.spawn(file, args, { pty: false, user: "root", cwd: WORK });
+		},
+		state: () => (mounted && vm ? "up" : starting ? "waiting" : "off"),
+		log: hostLog,
+		onWritten: (p) => { if (restartsSlidev(p) && status.phase === "ready") void whileRestarting(waitAfterRestart); },
+	});
 
 	/** Stream /tmp/slidev.log to onLog (from its start, or only what comes from now: a restored guest). */
 	async function followLog(kernel: WorkerKernel, fromStart: boolean) {
@@ -231,7 +213,7 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 					const at = text.indexOf(EXIT_MARK);
 					if (at >= 0) {
 						slidevExit = text.slice(at + EXIT_MARK.length).split("]")[0] ?? "?";
-						if (!stopped && status.phase === "ready") set("error", "Slidev stopped", { error: `slidev exited (${slidevExit}); see the log` });
+						if (!stopped && status.phase === "ready" && !restarting) set("error", "Slidev stopped", { error: `slidev exited (${slidevExit}); see the log` });
 					}
 				}
 				log(text);
@@ -353,9 +335,7 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 	}
 
 	/** bust: a query added to the image URLs, so that nothing comes from the HTTP cache (after damaged bytes). */
-	async function boot(markdown: string, bust = "") {
-		latest = markdown;
-		version++;
+	async function boot(bust = "") {
 		slidevExit = null;
 		diskProblem = null;
 
@@ -480,6 +460,7 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 			if (vm === k) {
 				vm = null;
 				mounted = false;
+				files.stopWatching();
 				if (!stopped && status.phase !== "error") set("error", "The guest stopped", { error: `the kernel exited (${r.reason ?? r.code})` });
 			}
 		});
@@ -491,12 +472,12 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 			// ---- a saved guest: Slidev is up already; give it this deck ----
 			set("starting", "Resuming Slidev");
 			mounted = true;
-			kick();
 			// The saved guest dropped its file cache: it reads the images again, so check them too.
 			const check = verifyDisks(k, want);
 			try {
 				await followLog(k, false);
-				await flushed(); // the saved Slidev had another deck: this one first, so the preview never shows that
+				// The saved Slidev had another project: this one first, so the preview never shows that.
+				await syncStarted();
 				await waitForServer(k, 20_000);
 			} catch (e) {
 				const bad = await check;
@@ -508,20 +489,16 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		} else {
 			// ---- mounting ----
 			set("mounting", "Mounting the Slidev runtime");
-			const v = version, md = latest;
 			await mustSh("mounting the Slidev image", [
 				"set -e",
 				"mkdir -p /opt/slidev /tmp/ov/up /tmp/ov/wk /work",
 				"mountpoint -q /opt/slidev || mount -t erofs -o ro /dev/wdb /opt/slidev",
 				"mountpoint -q /work || mount -t overlay overlay -o lowerdir=/opt/slidev/app,upperdir=/tmp/ov/up,workdir=/tmp/ov/wk /work",
 				"echo 1 > /proc/sys/kernel/print-fatal-signals || true", // a crash leaves its registers in dmesg
-				`cat > ${SLIDES}`,
 				`: > ${LOG}`,
-			].join("\n"), md);
-			written = v;
+			].join("\n"));
 			mounted = true;
-			settle(v);
-			kick(); // writeSlides() calls that came during the boot
+			await syncStarted();
 
 			// ---- starting ----
 			set("starting", "Starting Slidev (Node.js, then Vite)");
@@ -549,6 +526,7 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		await sw;
 		set("ready", restored ? "Slidev is running (resumed)" : "Slidev is running");
 		hostLog(`[guest] ready in ${status.elapsedMs} ms: ${base()}`);
+		void files.startWatching();
 		const saved = cacheMode && !restored ? saveWhenWarm(k, { format: SNAP_FORMAT, disks: disks.map((d) => d.id), cpus, memoryMiB, appBase, vmId, port, savedAt: 0, bytes: 0, digest: "" }) : Promise.resolve();
 		// Then keep the images the kernel read from the network in the disk cache, for the next start.
 		void saved.then(() => cacheDisks(k, disks));
@@ -569,17 +547,23 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 			await sleep(1000);
 			if (vm !== k || stopped || performance.now() > giveUp) return;
 			const a = preview?.activity();
-			if (!a || a.served < 40 || a.active > 0 || performance.now() - a.last < 4000 || writer) continue;
+			if (!a || a.served < 40 || a.active > 0 || performance.now() - a.last < 4000 || restarting) continue;
 			break;
 		}
+		if (terminalUsed) return hostLog("[guest] a terminal was opened: the warm guest is not saved");
+		await files.flushed();
+		if (terminalUsed) return hostLog("[guest] a terminal was opened: the warm guest is not saved");
+		if (vm !== k || stopped) return;
 		try {
 			const ts = performance.now();
-			const snap = await k.snapshot({ dropCaches: true });
+			const taking = k.snapshot({ dropCaches: true });
+			snapshotting = taking.catch(() => {});
+			const snap = await taking.finally(() => { snapshotting = null; });
 			const tsnap = performance.now() - ts;
 			const bytes = encodeSnapshot(snap) as Uint8Array<ArrayBuffer>;
 			const digest = await snapcache.digest(bytes);
 			const tenc = performance.now() - ts - tsnap;
-			if (vm !== k || stopped) return;
+			if (vm !== k || stopped || terminalUsed) return;
 			await snapcache.save({ ...meta, savedAt: Date.now(), bytes: bytes.byteLength, digest }, bytes);
 			hostLog(`[guest] saved the warm guest for the next start: ${mib(bytes.byteLength)} (snapshot ${Math.round(tsnap)} ms, encode + digest ${Math.round(tenc)} ms, store ${Math.round(performance.now() - ts - tsnap - tenc)} ms)`);
 		} catch (e) {
@@ -617,6 +601,7 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 	async function teardown() {
 		clearInterval(touchTimer);
 		mounted = false;
+		files.stopWatching();
 		const k = vm;
 		vm = null;
 		tail = null;
@@ -626,20 +611,63 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		await releaseLocks();
 	}
 
+	/** Sync the project into /work as start() was given it (plus writes since), and pass the image's own files back as changes. */
+	async function syncStarted() {
+		const r = await files.syncProject(project);
+		files.resume();
+		if (r.kept.size) {
+			for (const [p, b] of r.kept) project.set(p, b);
+			files.announce([...r.kept].map(([path, bytes]) => ({ path, bytes })));
+		}
+		if (r.written.length || r.removed.length) hostLog(`[guest] project synced: ${r.written.length} written, ${r.removed.length} removed`);
+		return r;
+	}
+
+	/** Mark the server as restarting while `fn` runs (one at a time). */
+	function whileRestarting(fn: () => Promise<void>): Promise<void> {
+		if (restarting) return restarting;
+		const msg = status.message;
+		set("ready", "Slidev is restarting", { restarting: true });
+		restarting = fn()
+			.then(() => { if (status.phase === "ready") set("ready", msg); })
+			.catch((e: unknown) => { if (!stopped) set("error", "Slidev did not come back", { error: (e as Error)?.message ?? String(e) }); })
+			.finally(() => { restarting = null; });
+		return restarting;
+	}
+
+	/** Vite restarts its server in place after a config or setup/ change: give it a moment, then wait until it answers. */
+	async function waitAfterRestart() {
+		await sleep(1500);
+		if (vm) await waitForServer(vm, 3 * 60_000);
+	}
+
+	async function relaunch() {
+		const k = vm;
+		if (!k) throw new Error("the guest is not running");
+		slidevExit = null;
+		await sh("pkill -f '^node .*@slidev/cli/bin/slidev.mjs' || true");
+		for (let i = 0; i < 100 && !slidevExit; i++) await sleep(100);
+		await launchSlidev();
+		await waitForServer(k, 5 * 60_000);
+	}
+
 	const guest: SlidevGuest = {
 		get status() { return status; },
 		onStatus(cb) { statusCbs.add(cb); return () => { statusCbs.delete(cb); }; },
 		onLog(cb) { logCbs.add(cb); return () => { logCbs.delete(cb); }; },
 
-		start(markdown) {
+		start(markdown, initial) {
 			if (starting) return starting;
+			project = new Map(initial ?? []);
+			// The stored bytes as they are: decoding and encoding again would rewrite a deck that isn't UTF-8.
+			if (!project.has(ENTRY)) project.set(ENTRY, toBytes(markdown));
 			stopped = false;
 			t0 = performance.now();
 			const run = async () => {
 				let bust = "";
 				for (let attempt = 1; ; attempt++) {
 					try {
-						await boot(attempt === 1 ? markdown : latest, bust);
+						await boot(bust);
 						return;
 					} catch (e) {
 						const again = !stopped && attempt < 3 && (e instanceof RestoreFailed || (e instanceof ImageCorrupt && !bust));
@@ -664,12 +692,7 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		},
 
 		writeSlides(markdown) {
-			latest = markdown;
-			const v = ++version;
-			if (!starting && !mounted) { written = v; return Promise.resolve(); } // not started: start() takes its own
-			const p = new Promise<void>((resolve, reject) => waiters.push({ v, resolve, reject }));
-			kick();
-			return p;
+			return guest.writeFile(ENTRY, markdown);
 		},
 
 		previewUrl(path = "/") {
@@ -682,9 +705,75 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 			return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode ?? 128 + (r.signal ?? 0) };
 		},
 
+		listFiles: () => files.listFiles(),
+		readFile: (p) => files.readFile(p),
+		writeFile(path, data) {
+			const p = projectPath(path);
+			const bytes = toBytes(data);
+			project.set(p, bytes);
+			return files.writeFile(p, bytes);
+		},
+		async remove(path, opts) {
+			const p = projectPath(path);
+			for (const k of [...project.keys()]) if (within(k, p)) project.delete(k);
+			// Writes waiting for /work would bring the file back.
+			files.dropPending(p);
+			if (mounted) await files.remove(p, opts);
+		},
+		async rename(from, to) {
+			const a = projectPath(from), b = projectPath(to);
+			for (const [k, v] of [...project]) if (within(k, a)) { project.delete(k); project.set(b + k.slice(a.length), v); }
+			if (mounted) await files.rename(a, b);
+			else files.movePending(a, b);
+		},
+		async mkdir(path) {
+			if (mounted) await files.mkdir(path);
+		},
+		async syncProject(next: ProjectFiles) {
+			project = new Map(next);
+			if (!mounted) {
+				files.dropPending();
+				return { written: [], removed: [], kept: new Map() };
+			}
+			return files.syncProject(project);
+		},
+		onFileChange(cb) {
+			return files.onFileChange((changes) => {
+				for (const c of changes) {
+					if (c.bytes) project.set(c.path, c.bytes);
+					else project.delete(c.path);
+				}
+				cb(changes);
+			});
+		},
+		pollFiles: () => files.pollFiles(),
+
+		async openTerminal({ cols, rows }): Promise<GuestTerminal> {
+			if (!vm || !mounted) throw new Error("the guest is not running");
+			terminalUsed = true;
+			await snapshotting;
+			if (!vm || !mounted) throw new Error("the guest is not running");
+			const pty = await vm.spawn("sh", ["-l"], {
+				user: "root", cwd: WORK, cols, rows, detachable: true,
+				env: { PATH, LD_LIBRARY_PATH: "/opt/slidev/lib", HOME: "/root", PS1: "\\w # " },
+			});
+			return {
+				output: pty.output,
+				write: (d) => pty.write(d),
+				resize: (c, r) => pty.resize(c, r),
+				close: () => pty.close(),
+				ended: pty.ended,
+			};
+		},
+
+		restartSlidev() {
+			if (status.phase !== "ready") return Promise.reject(new Error("Slidev is not running"));
+			return whileRestarting(relaunch);
+		},
+
 		async stop() {
 			stopped = true;
-			settle(Infinity, new Error("the guest stopped"));
+			files.abort(new Error("the guest stopped"));
 			starting = null;
 			await teardown();
 			set("idle", "Stopped");

@@ -4,7 +4,7 @@ import { nextTick, onMounted, ref, watch } from "vue";
 import IconButton from "./IconButton.vue";
 import Icon from "./Icon.vue";
 
-const props = defineProps<{ lines: string[]; canExec: boolean }>();
+const props = defineProps<{ lines: string[]; canExec: boolean; embedded?: boolean }>();
 const emit = defineEmits<{ close: []; clear: []; exec: [cmd: string] }>();
 
 const body = ref<HTMLElement>();
@@ -46,7 +46,7 @@ function onKey(e: KeyboardEvent) {
 
 <template>
 	<section class="console" aria-label="Guest console" data-testid="console">
-		<header class="bar">
+		<header v-if="!embedded" class="bar">
 			<Icon name="terminal" />
 			<span class="name">Guest console</span>
 			<span class="count">{{ lines.length }} lines</span>

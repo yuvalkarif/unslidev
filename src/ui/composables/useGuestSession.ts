@@ -1,7 +1,9 @@
 // Owns the SlidevGuest: boot, status/log streams, and the debounced
-// editor -> guest slides.md sync.
+// editor -> guest sync of each project file.
 import { computed, onBeforeUnmount, reactive, ref, shallowRef } from "vue";
-import type { GuestPhase, GuestStatus, SlidevGuest } from "../../guest/types.ts";
+import type { GuestPhase, GuestStatus, ProjectFiles, SlidevGuest } from "../../guest/types.ts";
+import { fromUtf8 } from "../../project/hash.ts";
+import { ENTRY } from "../../project/paths.ts";
 
 export type SyncState = "synced" | "pending" | "queued" | "writing" | "error";
 
@@ -23,7 +25,7 @@ export function browserSupport(): string[] {
 	return problems;
 }
 
-export function useGuestSession(options: { mock: boolean }) {
+export function useGuestSession(options: { mock: boolean; onGuest?: (g: SlidevGuest) => Array<() => void> }) {
 	const guest = shallowRef<SlidevGuest | null>(null);
 	const status = ref<GuestStatus>({ phase: "idle", message: "Waiting to start", elapsedMs: 0 });
 	const unsupported = ref<string[]>([]);
@@ -72,65 +74,132 @@ export function useGuestSession(options: { mock: boolean }) {
 		ticker = undefined;
 	}
 
-	// --- writes -------------------------------------------------------------
-	let latest = "";
-	let lastSent = "";
+	// --- writes: per path, debounced; the newest content of each path wins ---
+	type Data = string | Uint8Array;
+	const latest = new Map<string, Data>();
+	const lastSent = new Map<string, Data>();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let inflight: Promise<void> | null = null;
 
+	const same = (a: Data | undefined, b: Data | undefined) => {
+		if (a === b) return true;
+		if (a === undefined || b === undefined || typeof a === "string" || typeof b === "string") return false;
+		return a.length === b.length && a.every((x, i) => x === b[i]);
+	};
+	const dirtyPaths = () => [...latest].filter(([p, d]) => !same(d, lastSent.get(p))).map(([p]) => p);
+
 	function schedule(markdown: string) {
-		latest = markdown;
-		if (timer) clearTimeout(timer);
-		if (markdown === lastSent && !inflight) {
-			sync.value = "synced";
-			return;
-		}
-		sync.value = ready.value ? "pending" : "queued";
-		timer = setTimeout(() => void flush(), WRITE_DEBOUNCE_MS);
+		scheduleFile(ENTRY, markdown);
 	}
 
-	async function flush(): Promise<void> {
+	function scheduleFile(path: string, data: Data) {
+		latest.set(path, data);
+		if (timer) clearTimeout(timer);
+		timer = undefined;
+		settle();
+		if (dirtyPaths().length) timer = setTimeout(() => void flush(), WRITE_DEBOUNCE_MS);
+	}
+
+	/** Content the guest already has (it changed it, or a sync wrote it): nothing to send. */
+	function markSynced(path: string, data: Data) {
+		latest.set(path, data);
+		lastSent.set(path, data);
+	}
+	function forget(path: string) {
+		latest.delete(path);
+		lastSent.delete(path);
+	}
+	/** Whether the page has edits to this path the guest doesn't have yet. */
+	function isPending(path: string) {
+		return latest.has(path) && !same(latest.get(path), lastSent.get(path));
+	}
+
+	/** Guest file operations (a remove, a rename, a project sync) running now. */
+	let ops = 0;
+	function settle() {
+		if (syncError.value) sync.value = "error";
+		else if (inflight || ops) sync.value = "writing";
+		else if (dirtyPaths().length) sync.value = ready.value ? "pending" : "queued";
+		else sync.value = "synced";
+	}
+	function failed(what: string, e: unknown) {
+		syncError.value = e instanceof Error ? e.message : String(e);
+		note(`${what} failed: ${syncError.value}`);
+	}
+
+	/**
+	 * Run a file operation on the guest, if there is one: the sync state says
+	 * "Syncing" until it ends, and "Sync failed" if it throws (it rethrows).
+	 */
+	async function guestOp<T>(what: string, fn: (g: SlidevGuest) => Promise<T>): Promise<T | undefined> {
+		const g = guest.value;
+		if (!g) return undefined;
+		ops++;
+		syncError.value = "";
+		settle();
+		try {
+			return await fn(g);
+		} catch (e) {
+			failed(what, e);
+			throw e;
+		} finally {
+			ops--;
+			settle();
+		}
+	}
+
+	/**
+	 * Send every pending edit to the guest. Resolves with the first write's
+	 * error message, or null once the guest has them all (or isn't up yet:
+	 * then they wait for it, and `sync` says "queued").
+	 */
+	async function flush(): Promise<string | null> {
 		if (timer) clearTimeout(timer);
 		timer = undefined;
 		const g = guest.value;
 		if (!g || !ready.value) {
-			if (latest !== lastSent) sync.value = "queued";
-			return;
+			settle();
+			return null;
 		}
 		if (inflight) {
 			await inflight;
 			return flush();
 		}
-		if (latest === lastSent) {
-			sync.value = "synced";
-			return;
+		const batch = dirtyPaths().map((p) => [p, latest.get(p)!] as const);
+		if (!batch.length) {
+			settle();
+			return syncError.value || null;
 		}
-		const snapshot = latest;
-		sync.value = "writing";
-		inflight = g
-			.writeSlides(snapshot)
-			.then(() => {
-				lastSent = snapshot;
-				syncError.value = "";
-			})
-			.catch((e: unknown) => {
-				syncError.value = e instanceof Error ? e.message : String(e);
-				note(`writeSlides failed: ${syncError.value}`);
-			})
-			.finally(() => {
-				inflight = null;
-			});
+		syncError.value = "";
+		let error: string | null = null;
+		inflight = Promise.all(
+			batch.map(([p, d]) =>
+				g.writeFile(p, d).then(
+					// Forgotten meanwhile (deleted or renamed): the guest's copy is not the page's.
+					() => void (latest.has(p) && lastSent.set(p, d)),
+					(e: unknown) => {
+						failed(`writing ${p}`, e);
+						error ??= syncError.value;
+					},
+				),
+			),
+		).then(() => {}).finally(() => {
+			inflight = null;
+		});
+		settle();
 		await inflight;
-		if (syncError.value) sync.value = "error";
-		else if (latest !== lastSent) return flush();
-		else sync.value = "synced";
+		if (!error && dirtyPaths().length) return flush();
+		settle();
+		return error;
 	}
 
 	// --- lifecycle ------------------------------------------------------------
-	async function boot(markdown: string) {
+	/** Start a guest with the project as `project()` returns it when the guest is created, so a change made meanwhile is not lost. */
+	async function boot(project: () => ProjectFiles) {
 		await shutdown();
 		for (const k of Object.keys(phaseAt)) delete phaseAt[k as GuestPhase];
-		latest = lastSent = markdown;
+		latest.clear();
+		lastSent.clear();
 		sync.value = "synced";
 		startedAt.value = performance.now();
 		now.value = startedAt.value;
@@ -155,10 +224,11 @@ export function useGuestSession(options: { mock: boolean }) {
 			return;
 		}
 		guest.value = g;
-		unsubs = [g.onStatus(onStatus), g.onLog(pushLog)];
+		unsubs = [g.onStatus(onStatus), g.onLog(pushLog), ...(options.onGuest?.(g) ?? [])];
 		onStatus(g.status);
 		try {
-			await g.start(markdown);
+			const files = project();
+			await g.start(fromUtf8(files.get(ENTRY) ?? new Uint8Array()), files);
 		} catch (e) {
 			fail(e, "The guest failed to start");
 		}
@@ -202,7 +272,7 @@ export function useGuestSession(options: { mock: boolean }) {
 		void shutdown();
 	});
 
-	return { guest, status, ready, busy, elapsedMs, phaseAt, unsupported, logLines, sync, syncError, boot, schedule, flush, exec, clearLog };
+	return { guest, status, ready, busy, elapsedMs, phaseAt, unsupported, logLines, sync, syncError, boot, schedule, scheduleFile, markSynced, forget, isPending, flush, guestOp, exec, clearLog };
 }
 
 export type GuestSession = ReturnType<typeof useGuestSession>;

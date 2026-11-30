@@ -49,14 +49,37 @@ The preview pane shows that dev server. Vite's hot reload, Slidev's layouts,
   page calls `vm.fetch()` on the guest's port 3030. Vite's HMR WebSocket goes
   through a shim, `public/vm-ws.js`, and `vm.connect()`. Both files come from
   unkernel's own guest preview, under its MIT license.
-- **Editing.** The page debounces each edit and writes it to
-  `/work/slides.md` in the guest through a temp file and a rename. Slidev
-  then hot-updates the preview. The page splits the outline with Slidev's own
-  slide rules. Clicking a slide or moving the cursor moves the deck through
+- **Editing.** The page debounces each edit and writes it to its file under
+  `/work` in the guest through a temp file and a rename, run in the guest so
+  that Slidev's watcher gets inotify events. Slidev then hot-updates the
+  preview. The page splits the outline with Slidev's own slide rules.
+  Clicking a slide or moving the cursor moves the deck through
   `__slidev__.nav`. Slide actions (add, duplicate, move, hide, delete, drag to
   reorder, frontmatter and notes in the properties panel, the deck settings)
-  rewrite whole slides in `src/ui/slideOps.ts` and reach the editor as one
-  undoable change.
+  rewrite whole slides in `src/ui/slideOps.ts` and reach `slides.md`'s editor
+  as one undoable change, switching to its tab first if another file is open.
+- **Project files.** The whole project, from `slides.md` to `components/`,
+  `layouts/`, `styles/`, `setup/`, `public/` and `uno.config.ts`, lives in the
+  page's IndexedDB (`unslidev-projects`, `src/project/store.ts`), apart from
+  the VM snapshot, so it survives image upgrades and dropped snapshots. On
+  every start and restore the guest hashes `/work`, and the page pushes the
+  files that differ in one `tar` and deletes the ones the project no longer
+  has. Changes made inside the guest, by Slidev's side editor or the
+  terminal, come back through `inotifyd`: the guest hashes the paths it
+  names and any file whose inode, size or times moved, and falls back to
+  polling if `inotifyd` exits. The page's writes, deletes, renames and
+  syncs reach the guest one at a time, in order. Projects export and import as
+  zip, and import from a GitHub repository, folder or gist; the page
+  fetches them, since the VM has no network. A zip is checked against its
+  central directory (entry count, sizes, CRCs) before it's offered. An
+  import goes to the guest first, which checks for symbolic links and files
+  in the way before deleting anything; the store takes it only after that,
+  and a Save retries a replacement the store refused. Without IndexedDB,
+  only `slides.md` is kept (in localStorage), and Save says so.
+- **Terminal.** The bottom panel has a shell on a pty in `/work`. Once it
+  has been opened, the page stops saving the VM as the warm snapshot.
+  Edits to `setup/` or a Vite or UnoCSS config make Slidev restart its
+  server, and the preview says so. **Restart Slidev** does it by hand.
 - **Warm image.** At build time, `image/warm.mjs` boots the image in unkernel
   under Node and runs Slidev on the sample deck, once per baked-in theme.
   Then it bakes Vite's optimized dependencies and Node's compile cache into
@@ -141,6 +164,7 @@ node test/ui.e2e.mjs          # editor UI against the mock guest, dev server on 
 node test/guest.e2e.mjs       # the guest runtime alone, through guest-test.html
 node test/cache.e2e.mjs       # the disk, preview and snapshot caches, without a guest
 node test/app.e2e.mjs         # the whole app against the real guest, dev server on :5173
+node test/files.e2e.mjs       # project files against the real guest: <Foo/> from components/Foo.vue
 ```
 
 ## Limits
@@ -151,6 +175,9 @@ node test/app.e2e.mjs         # the whole app against the real guest, dev server
 - **Only the baked-in themes work:** default, apple-basic, bricks, seriph,
   and shibainu. The guest has no network, so themes and addons have to be
   baked into the image through `image/app/package.json`.
+- **Imported code runs in this page.** A project's Vue components and setup
+  code run same-origin with the editor, so import only projects you trust.
+  The editor asks before it imports anything.
 - **Preview pages are cross-origin isolated.** A cross-origin asset, such as
   a web font or a remote image, loads only if its server sends CORS or CORP
   headers.
