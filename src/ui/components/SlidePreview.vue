@@ -119,10 +119,30 @@ watch(
 function onLoad() {
 	if (!src.value) return;
 	loaded.value = true;
+	unblackLetterbox();
 	if (graceTimer) clearTimeout(graceTimer);
 	graceTimer = setTimeout(() => (graceOver.value = !live.value && !slidevNav()), MOUNT_GRACE_MS);
 	if (pending) navigate(pending.no, true);
 	emit("load");
+}
+
+/**
+ * Slidev rounds its canvas to whole pixels (980×552 for 16:9), so the slide never fills the 16:9
+ * stage exactly, and the leftover sub-pixel strip shows #slide-container's black letterbox as a
+ * dark line on the slide's edge. With the container transparent, the strip shows the page's own
+ * background, which matches the slide.
+ */
+function unblackLetterbox() {
+	try {
+		const doc = frame.value?.contentDocument;
+		if (!doc || doc.getElementById("unslidev-letterbox")) return;
+		const style = doc.createElement("style");
+		style.id = "unslidev-letterbox";
+		style.textContent = "#slide-container { background: transparent !important; }";
+		doc.head.append(style);
+	} catch {
+		// Not same-origin yet (an error page); the next load tries again.
+	}
 }
 
 /** Slidev's resolved colour scheme, from the dev build's `window.__slidev__.configs`. */
