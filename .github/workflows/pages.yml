@@ -41,6 +41,8 @@ jobs:
       - name: Build
         env:
           UNSLIDEV_BASE: /${{ github.event.repository.name }}/
+          # Google Analytics (src/analytics.ts): main only, never PR previews.
+          VITE_GA_ID: G-P26N1WLKR5
         run: pnpm build
       # Each entry of the output is <pr>:<commit> for the comment step.
       - name: PR previews
