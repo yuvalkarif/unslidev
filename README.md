@@ -35,9 +35,14 @@ The preview pane shows that dev server. Vite's hot reload, Slidev's layouts,
   has no network.
 - **Slidev image.** `image/build.sh` builds `public/images/slidev.erofs`, a
   zstd-compressed erofs image. It holds Node.js for `linux-arm64-musl`,
-  Alpine's `libstdc++` and `libgcc`, and `node_modules` for `@slidev/cli`.
-  The host installs those modules with
-  `npm --os=linux --cpu=arm64 --libc=musl`. The guest mounts the image at
+  Alpine's `libstdc++` and `libgcc`, and `node_modules` for `@slidev/cli`
+  and a few official themes. The host installs those modules from
+  `image/app/package-lock.json` with
+  `npm ci --os=linux --cpu=arm64 --libc=musl`. `image/patch.mjs` then trims
+  Slidev's startup (twoslash off by default, the MCP server and Babel
+  loaded on first use, no Vue devtools) and has Vite pre-bundle the page's
+  dependencies. The build also deletes files nothing reads, such as source
+  maps, docs, and unused builds. The guest mounts the image at
   `/opt/slidev`, with an overlay at `/work` that holds `slides.md`.
 - **Preview relay.** Slidev runs with `--base /vm/<vmId>/3030/`. A service
   worker, `public/vm-sw.js`, answers that path by asking the page, and the
@@ -76,9 +81,10 @@ The preview pane shows that dev server. Vite's hot reload, Slidev's layouts,
   Edits to `setup/` or a Vite or UnoCSS config make Slidev restart its
   server, and the preview says so. **Restart Slidev** does it by hand.
 - **Warm image.** At build time, `image/warm.mjs` boots the image in unkernel
-  under Node, runs Slidev on the sample deck, and bakes Vite's optimized
-  dependencies and Node's compile cache into `/app`. `image/manifest.mjs`
-  records each image's size and hash, and the guest checks them at boot.
+  under Node and runs Slidev on the sample deck, once per baked-in theme.
+  Then it bakes Vite's optimized dependencies and Node's compile cache into
+  `/app`. `image/manifest.mjs` records each image's size and hash, which the
+  guest checks at boot, and the image's themes (`themes` in `manifest.json`).
 - **Warm starts.** Once the preview loads, the page saves a snapshot of the VM
   to IndexedDB. On the next visit it checks the snapshot's size and a
   SHA-256 over every 8 MiB chunk of it, then restores it instead of booting
@@ -104,7 +110,7 @@ Measured in headless Chrome 151 on an 8-core Linux machine:
 
 | | Slidev ready | First slide rendered |
 |---|---|---|
-| First visit, fresh boot | about 50 s | about 140 s |
+| First visit, fresh boot | about 35 s | about 130 s |
 | Later visits, snapshot restore | about 3 s | about 6 s |
 
 After that, an edit reaches the preview by HMR in 1 to 5 s.
@@ -166,8 +172,9 @@ node test/files.e2e.mjs       # project files against the real guest: <Foo/> fro
 - **The first start takes about 2 minutes.** Node, Vite, UnoCSS, and Shiki
   run on an emulated aarch64 CPU. Later visits restore the saved VM.
 - **The snapshot takes about 900 MB of IndexedDB.**
-- **Only the default theme works.** The guest has no network, so themes and
-  addons have to be baked into the image through `image/app/package.json`.
+- **Only the baked-in themes work:** default, apple-basic, bricks, seriph,
+  and shibainu. The guest has no network, so themes and addons have to be
+  baked into the image through `image/app/package.json`.
 - **Imported code runs in this page.** A project's Vue components and setup
   code run same-origin with the editor, so import only projects you trust.
   The editor asks before it imports anything.
