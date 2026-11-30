@@ -36,6 +36,14 @@ const { text: paletteKeys } = useShortcutHint("mod+k");
 		<span class="seg sync" :class="`sync-${sync}`" :title="syncError || undefined" data-testid="sync-state">
 			<span class="sync-dot" />{{ syncLabel }}
 		</span>
+		<span class="seg credits hide-md" data-testid="credits">
+			Made with <Icon name="heart" :size="11" class="heart" /><span class="sr-only">love</span> by
+			<a href="https://github.com/yuvalkarif" target="_blank" rel="noopener">yuvalkarif</a>
+			· powered by <a href="https://github.com/pithings/unkernel" target="_blank" rel="noopener">unkernel</a> by
+			<a href="https://github.com/pi0" target="_blank" rel="noopener">pooya</a> and
+			<a href="https://sli.dev" target="_blank" rel="noopener">Slidev</a> by
+			<a href="https://github.com/antfu" target="_blank" rel="noopener">antfu</a>
+		</span>
 		<span class="spacer" />
 		<span class="seg hide-sm" data-testid="cursor-pos">Ln {{ line }}, Col {{ col }}</span>
 		<span class="seg">Slide {{ slideNo(current) }} of {{ slideNo(total) }}</span>
@@ -50,6 +58,9 @@ const { text: paletteKeys } = useShortcutHint("mod+k");
 		<Button class="seg action" aria-label="Keyboard shortcuts" @click="emit('shortcuts')">
 			<Icon name="keyboard" />
 		</Button>
+		<a class="seg action" href="https://github.com/yuvalkarif/unslidev" target="_blank" rel="noopener" aria-label="unslidev on GitHub" title="unslidev on GitHub" data-testid="github-link">
+			<Icon name="github" :size="14" />
+		</a>
 	</footer>
 </template>
 
@@ -82,13 +93,19 @@ const { text: paletteKeys } = useShortcutHint("mod+k");
 	font-weight: 400;
 	font-variant-numeric: tabular-nums;
 }
-button.seg {
+a.seg {
+	color: inherit;
+	text-decoration: none;
+}
+button.seg,
+a.seg {
 	cursor: pointer;
 	transition:
 		background-color var(--fast) var(--ease),
 		color var(--fast) var(--ease);
 }
-button.seg:hover {
+button.seg:hover,
+a.seg:hover {
 	background: var(--bg-3);
 	color: var(--fg-strong);
 }
@@ -138,6 +155,24 @@ button.seg:hover {
 .sync-error .sync-dot {
 	background: var(--err);
 }
+.credits {
+	gap: 0.3em;
+	color: var(--fg-muted);
+	opacity: 0.8;
+}
+.credits a {
+	color: inherit;
+	text-decoration: none;
+	transition: color var(--fast) var(--ease);
+}
+.credits a:hover {
+	color: var(--fg-strong);
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+.credits .heart {
+	color: var(--err);
+}
 .spacer {
 	flex: 1;
 }
@@ -151,6 +186,11 @@ button.seg:hover {
 	height: 1px;
 	overflow: hidden;
 	clip-path: inset(50%);
+}
+@media (max-width: 1360px) {
+	.hide-md {
+		display: none;
+	}
 }
 @media (max-width: 760px) {
 	.hide-sm {
