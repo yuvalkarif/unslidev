@@ -277,7 +277,66 @@ onBeforeUnmount(() => {
 	if (errorTimer) clearTimeout(errorTimer);
 });
 
-defineExpose({ navigate: (no: number) => navigate(no), reload, report: () => reportClicks(), next: () => step("next"), prev: () => step("prev"), setDark, layouts });
+export interface Capture {
+	/** PNG, base64. */
+	png: string;
+	width: number;
+	height: number;
+	no: number;
+	clicks: number;
+	clicksTotal: number | null;
+}
+
+const CAPTURE_WIDTH = 1280;
+
+/**
+ * A picture of the slide the preview shows, drawn from its DOM (the preview is
+ * same-origin, so no screen-capture prompt). With `no`, it goes there first, at
+ * `clicks`, and waits until Slidev has rendered it.
+ */
+async function capture(no?: number, clicks?: number): Promise<Capture> {
+	const nav = slidevNav();
+	const doc = frame.value?.contentDocument;
+	if (!nav || !doc) throw new Error("The preview isn't showing the deck yet.");
+	if (no !== undefined) {
+		if (typeof nav.total === "number" && no > nav.total) throw new Error(`The preview has ${nav.total} slides so far: Slidev may still be applying the last edit.`);
+		await nav.go(no, clicks ?? 0);
+		pending = null;
+		target = no;
+		emit("slide", no);
+	}
+	const shown = nav.currentSlideNo ?? no ?? target;
+	// Under emulation a slide can take a while to compile: Slidev shows its SlideLoading meanwhile.
+	const page = () => [...doc.querySelectorAll<HTMLElement>(".slidev-page")].find((e) => e.checkVisibility() && e.classList.contains(`slidev-page-${shown}`));
+	const loading = () => !!page()?.querySelector(".slidev-slide-loading");
+	const until = performance.now() + 90_000;
+	while (!page() || loading()) {
+		if (performance.now() > until) throw new Error(`Slide ${shown} didn't finish rendering in 90 s: Slidev may still be compiling it. Try again.`);
+		await new Promise((r) => setTimeout(r, 250));
+	}
+	// A slide that wasn't mounted yet takes the clicks only once it is: Slidev clamps them to the slide's steps.
+	if (no !== undefined && clicks && nav.clicks !== clicks) await nav.go(no, clicks);
+	await new Promise((r) => setTimeout(r, 700)); // the slide transition
+	// The visible page, not #slide-content: Slidev keeps other #slide-content elements around (slides it preloads).
+	const el = page()!;
+	const [{ domToPng }, { previewFontCss, usedFamilies }] = await Promise.all([import("modern-screenshot"), import("../previewFonts.ts")]);
+	const cssText = await previewFontCss(doc, usedFamilies(el)).catch(() => "");
+	const rect = el.getBoundingClientRect();
+	const width = el.offsetWidth || rect.width;
+	const height = el.offsetHeight || rect.height;
+	const url = await domToPng(el, { scale: CAPTURE_WIDTH / width, width, height, style: { transform: "none", left: "0", top: "0" }, ...(cssText ? { font: { cssText } } : {}) });
+	reportClicks();
+	return {
+		png: url.slice(url.indexOf(",") + 1),
+		width: Math.round(width * (CAPTURE_WIDTH / width)),
+		height: Math.round(height * (CAPTURE_WIDTH / width)),
+		no: shown,
+		clicks: typeof nav.clicks === "number" ? nav.clicks : 0,
+		clicksTotal: typeof nav.clicksTotal === "number" ? nav.clicksTotal : null,
+	};
+}
+
+defineExpose({ navigate: (no: number) => navigate(no), reload, report: () => reportClicks(), next: () => step("next"), prev: () => step("prev"), setDark, layouts, capture });
 </script>
 
 <template>

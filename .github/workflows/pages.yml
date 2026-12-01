@@ -53,7 +53,7 @@ jobs:
         run: |
           previews=""
           for n in $(gh pr list --repo "$REPO" --state open --limit 100 --json number,isCrossRepository -q '.[] | select(.isCrossRepository | not) | .number'); do
-            artifact=$(gh api "repos/$REPO/actions/artifacts?name=preview-pr-$n&per_page=1" -q '.artifacts[0] | select(.expired | not) | "\(.id) \(.workflow_run.head_sha)"')
+            artifact=$(gh api "repos/$REPO/actions/artifacts?name=preview-pr-$n&per_page=1" -q '.artifacts[0] // empty | select(.expired | not) | "\(.id) \(.workflow_run.head_sha)"')
             if [ -z "$artifact" ]; then echo "PR $n: no preview build"; continue; fi
             id=${artifact% *} sha=${artifact#* }
             gh api "repos/$REPO/actions/artifacts/$id/zip" > "$RUNNER_TEMP/pr.zip"
