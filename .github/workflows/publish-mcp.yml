@@ -1,0 +1,65 @@
+# Publish the relay (mcp/) to npm as unslidev-mcp whenever main changes what
+# goes into its bundle: mcp/server.ts, relay.ts and build.mjs, its
+# package.json (dependencies), and the tool definitions it shares with the page.
+#
+# The version: mcp/package.json's, if it's newer than npm's latest (edit it
+# there for a minor or major release), or else the next patch after npm's latest.
+#
+# It signs in with the NPM_TOKEN secret, a granular token from the npm account
+# that owns the package. npm's trusted publishing (package settings on
+# npmjs.com: this repo and this workflow file) can take its place: npm then
+# signs in through GitHub's OIDC, and the secret can go.
+name: Publish unslidev-mcp
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - mcp/server.ts
+      - mcp/relay.ts
+      - mcp/build.mjs
+      - mcp/package.json
+      - src/webmcp/defs.ts
+      - .github/workflows/publish-mcp.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # npm provenance, and trusted publishing
+
+concurrency:
+  group: publish-mcp
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: pnpm exec vitest run mcp
+      - name: Version
+        working-directory: mcp
+        run: |
+          latest=$(npm view unslidev-mcp version 2>/dev/null || true)
+          version=$(node -e '
+            const [mine, latest] = process.argv.slice(1);
+            const n = (v) => v.split(".").map(Number);
+            const newer = (a, b) => { for (let i = 0; i < 3; i++) if (n(a)[i] !== n(b)[i]) return n(a)[i] > n(b)[i]; return false; };
+            if (!latest || newer(mine, latest)) console.log(mine);
+            else { const [x, y, z] = n(latest); console.log(`${x}.${y}.${z + 1}`); }
+          ' "$(node -p 'require("./package.json").version')" "$latest")
+          npm pkg set version="$version"
+          echo "npm has ${latest:-nothing}, publishing $version"
+      - name: Publish
+        working-directory: mcp
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          npm publish --provenance --access public
+          echo "Published [unslidev-mcp@$(node -p 'require("./package.json").version')](https://www.npmjs.com/package/unslidev-mcp) from ${GITHUB_SHA::8}" >> "$GITHUB_STEP_SUMMARY"
