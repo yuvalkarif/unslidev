@@ -45,10 +45,13 @@ jobs:
           if git diff --quiet "$BASE_SHA" HEAD -- image/release.txt package.json; then
             echo "base=/${{ github.event.repository.name }}/images/" >> "$GITHUB_OUTPUT"
           fi
+      # Not the prebuilt snapshots: each is for one app base (/ and /<repo>/),
+      # never a preview's /<repo>/pr/<number>/, so a preview boots fresh.
       - if: steps.images.outputs.base == ''
         uses: ./.github/actions/images
         with:
           token: ${{ github.token }}
+          snapshots: "false"
       - name: Build
         env:
           UNSLIDEV_BASE: /${{ github.event.repository.name }}/pr/${{ github.event.number }}/

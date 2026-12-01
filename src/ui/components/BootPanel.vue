@@ -78,8 +78,8 @@ watch(
 						<h2 v-if="failed">The VM didn't start</h2>
 						<h2 v-else>Booting Slidev in a Linux VM in your browser</h2>
 						<p class="lead" v-if="!failed">
-							No server: the dev server runs inside a kernel compiled to WebAssembly, in this tab. First start takes about a minute. Edits you make meanwhile are
-							kept and applied as soon as it's up.
+							No server: the dev server runs inside a kernel compiled to WebAssembly, in this tab. It resumes a warm VM in seconds; booting one from scratch
+							takes a couple of minutes. Edits you make meanwhile are kept and applied as soon as it's up.
 						</p>
 						<p class="lead error-text" v-else data-testid="boot-error">{{ status.error || status.message }}</p>
 					</div>

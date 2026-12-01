@@ -212,7 +212,9 @@ const slideActions = useSlideActions({ slides, editor: slidesEditor, activeIndex
 const { propertiesOpen, propertiesIndex, deckOpen } = slideActions;
 watch(editingIndex, (i) => (propertiesIndex.value = i));
 
-const { layouts: deckLayouts, poke: pokeLayouts, stale: staleLayouts, refresh: refreshLayouts } = useDeckLayouts(() => preview.value?.layouts() ?? Promise.resolve([]));
+// Fetched on the first poke after a (re)load, once the slide reports in, not on the iframe's load: Vite compiles
+// every layout the module imports, which the first slide would wait behind (most of them no deck uses).
+const { layouts: deckLayouts, poke: pokeLayouts, stale: staleLayouts } = useDeckLayouts(() => preview.value?.layouts() ?? Promise.resolve([]));
 const layoutChoices = computed(() => [...new Set([...BUILTIN_LAYOUTS, ...deckLayouts.value])]);
 const themeLayouts = computed(() => deckLayouts.value.filter((l) => !(BUILTIN_LAYOUTS as readonly string[]).includes(l)));
 function onClicks(state: ClickState) {
@@ -765,7 +767,7 @@ onBeforeUnmount(() => {
 						</header>
 						<div class="stage-wrap" :class="{ booting: !ready }">
 							<div class="stage">
-								<SlidePreview ref="preview" :guest="session.guest.value" :ready="ready" @slide="(no) => (currentNo = no)" @clicks="onClicks" @load="refreshLayouts" />
+								<SlidePreview ref="preview" :guest="session.guest.value" :ready="ready" @slide="(no) => (currentNo = no)" @clicks="onClicks" @load="staleLayouts" />
 								<div v-if="restarting" class="restarting" role="status" data-testid="restarting"><span class="spin" />Slidev is restarting…</div>
 								<BootPanel
 									v-if="!ready"

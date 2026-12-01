@@ -13,9 +13,9 @@ export const PHASE_LABEL: Record<GuestPhase, string> = {
 /** The boot steps shown in the checklist, in order. */
 export const BOOT_STEPS: { phase: GuestPhase; title: string; detail: string }[] = [
 	{ phase: "checking", title: "Check browser support", detail: "WebAssembly JSPI, cross-origin isolation, service worker" },
-	{ phase: "booting", title: "Boot the Linux kernel", detail: "A real kernel compiled to WebAssembly, plus an Alpine userland" },
+	{ phase: "booting", title: "Boot the Linux kernel", detail: "A real kernel compiled to WebAssembly, plus an Alpine userland, or a warm one resumed" },
 	{ phase: "mounting", title: "Mount the Slidev runtime", detail: "Node.js and Slidev from a read-only filesystem image" },
-	{ phase: "starting", title: "Start the Slidev dev server", detail: "slidev dev under emulation; this is the slow part (~1 min)" },
+	{ phase: "starting", title: "Start the Slidev dev server", detail: "slidev dev under emulation: seconds when resumed, about a minute from scratch" },
 	{ phase: "ready", title: "Live preview", detail: "Vite HMR straight into this tab" },
 ];
 

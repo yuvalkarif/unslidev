@@ -8,13 +8,17 @@
 #           trimmed (step 5)
 # The guest mounts it read-only at /opt/slidev (src/guest/index.ts), with
 # /app as the lower layer of its writable /work. A warm-up run bakes Vite's
-# optimized deps and Node's compile cache into /app (step 6).
+# optimized deps and Node's compile cache into /app (step 6). Then the
+# prebuilt warm guests, snapshots a first visit restores (step 8).
 #
-#   image/build.sh            -> public/images/slidev.erofs, public/images/manifest.json
+#   image/build.sh            -> public/images/slidev.erofs, manifest.json, and
+#                                slidev-<base>.{snap.zst,preview.pack,snap.json}
 #   SKIP_WARM=1 image/build.sh   (no warm-up run)
+#   UNSLIDEV_SNAPSHOT_BASES="" image/build.sh   (no snapshots; image/snapshots.sh)
 #
 # Needs: node/npm, curl, tar, xz, a C toolchain + libzstd-dev/liblz4-dev/uuid-dev
-# (for erofs-utils 1.9.4, built once into image/.build/erofs-utils).
+# (for erofs-utils 1.9.4, built once into image/.build/erofs-utils); for the
+# snapshots, the zstd CLI and Google Chrome (playwright's channel "chrome").
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
@@ -131,3 +135,8 @@ ls -la "$build/slidev.erofs.new" >&2
 [ "$out" = "$root/public/images" ] || cp -f "$distro" "$out/alpine.erofs"
 mv -f "$build/slidev.erofs.new" "$out/slidev.erofs"
 node "$here/manifest.mjs" "$out"
+
+# 8. The prebuilt warm guests, one per app base (image/snapshots.sh, which
+#    writes the manifest again with them). The one above drops the snapshots of
+#    the previous image, so a failure here leaves none rather than stale ones.
+"$here/snapshots.sh" "$out"

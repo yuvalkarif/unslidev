@@ -238,6 +238,9 @@ importers:
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
+      zstddec:
+        specifier: 0.3.4
+        version: 0.3.4
     devDependencies:
       '@types/node':
         specifier: ^24.0.0
@@ -1484,6 +1487,9 @@ packages:
   zod@4.6.7:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
 
+  zstddec@0.3.4:
+    resolution: {integrity: sha512-3Y/NMP6MNdp9b0fWhjCUGiybog7RC3EbUSIJLWnfjylOvnbuGykeu4zYUuH4IRLy5xI7NytXTHN3CWQKIN3cSg==}
+
 snapshots:
 
   '@babel/helper-string-parser@7.29.14': {}
@@ -2685,3 +2691,5 @@ snapshots:
       zod: 4.6.7
 
   zod@4.6.7: {}
+
+  zstddec@0.3.4: {}
