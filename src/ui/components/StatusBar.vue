@@ -2,6 +2,7 @@
 import { Button } from "@ui-sdk/vue/button";
 import { Toggle } from "@ui-sdk/vue/toggle";
 import { useShortcutHint } from "@ui-sdk/vue/shortcuts";
+import type { LinkState } from "../../webmcp/link.ts";
 import type { SyncState } from "../composables/useGuestSession.ts";
 import { slideNo } from "../slides.ts";
 import Icon from "./Icon.vue";
@@ -19,8 +20,16 @@ defineProps<{
 	layout?: string;
 	chars: number;
 	logCount: number;
+	agent: LinkState;
+	agentUrl: string;
 }>();
-const emit = defineEmits<{ palette: []; shortcuts: []; properties: [] }>();
+const emit = defineEmits<{ palette: []; shortcuts: []; properties: []; agent: [] }>();
+const AGENT_LABEL: Record<LinkState, string> = {
+	off: "Connect agent",
+	connecting: "Connecting agent",
+	connected: "Agent connected",
+	retrying: "Waiting for agent",
+};
 const consoleOpen = defineModel<boolean>("consoleOpen", { required: true });
 const { text: paletteKeys } = useShortcutHint("mod+k");
 </script>
@@ -45,6 +54,15 @@ const { text: paletteKeys } = useShortcutHint("mod+k");
 			<a href="https://github.com/antfu" target="_blank" rel="noopener">antfu</a>
 		</span>
 		<span class="spacer" />
+		<Button
+			class="seg action agent"
+			:class="`agent-${agent}`"
+			:title="agent === 'off' ? `Let an MCP client on this machine (unslidev-mcp) edit the deck, through ${agentUrl}` : `${AGENT_LABEL[agent]} (${agentUrl}). Click to disconnect.`"
+			data-testid="agent-toggle"
+			@click="emit('agent')"
+		>
+			<span class="agent-dot" />{{ AGENT_LABEL[agent] }}
+		</Button>
 		<span class="seg hide-sm" data-testid="cursor-pos">Ln {{ line }}, Col {{ col }}</span>
 		<span class="seg">Slide {{ slideNo(current) }} of {{ slideNo(total) }}</span>
 		<Button v-if="layout" class="seg action hide-sm" title="Slide properties" data-testid="status-layout" @click="emit('properties')">
@@ -154,6 +172,25 @@ a.seg:hover {
 }
 .sync-error .sync-dot {
 	background: var(--err);
+}
+.agent-dot {
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	flex: none;
+	border: 1px solid var(--fg-muted);
+}
+.agent-connected {
+	color: var(--fg);
+}
+.agent-connected .agent-dot {
+	background: var(--ok);
+	border-color: var(--ok);
+}
+.agent-connecting .agent-dot,
+.agent-retrying .agent-dot {
+	background: var(--warn);
+	border-color: var(--warn);
 }
 .credits {
 	gap: 0.3em;
