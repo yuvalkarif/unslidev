@@ -5,7 +5,8 @@ real Slidev dev server in your browser tab, inside a Linux kernel compiled to
 WebAssembly by [unkernel](https://github.com/pithings/unkernel).
 
 Try it at **https://yuvalkarif.github.io/unslidev/**. It needs Chrome or Edge
-137 or later, and the first start takes about two minutes.
+137 or later. The first slide shows about six seconds after the page opens,
+plus a 68 MiB download on a first visit.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
@@ -85,6 +86,19 @@ The preview pane shows that dev server. Vite's hot reload, Slidev's layouts,
   Then it bakes Vite's optimized dependencies and Node's compile cache into
   `/app`. `image/manifest.mjs` records each image's size and hash, which the
   guest checks at boot, and the image's themes (`themes` in `manifest.json`).
+- **Prebuilt guest.** `image/snapshot.mjs` then boots the finished image under
+  Node with the browser guest's settings (4 CPUs, 2048 MiB, the sample deck)
+  and loads the preview in headless Chrome three times, through a relay with
+  Vite's HMR socket connected, as the editor does. It saves that VM as
+  `slidev-<base>.snap.zst` (zstd, about 68 MiB), one per app base, since
+  Slidev's `--base` is part of the running server: `slidev-root` for `/` and
+  `slidev-unslidev` for `/unslidev/`. `manifest.json` lists them under
+  `snapshots`. A first visit downloads the one for its base, decodes and
+  checks it in a worker while it arrives (`src/guest/prebuilt-worker.ts`),
+  and restores it instead of booting. The image is then read by range, about
+  1 MiB for the first slide. A `.preview.pack` beside it fills the preview's
+  cache with Vite's optimized dependencies. A snapshot that fails its checks,
+  or that the kernel refuses, sends the page to a fresh boot.
 - **Warm starts.** Once the preview loads, the page saves a snapshot of the VM
   to IndexedDB. On the next visit it checks the snapshot's size and a
   SHA-256 over every 8 MiB chunk of it, then restores it instead of booting
@@ -110,8 +124,14 @@ Measured in headless Chrome 151 on an 8-core Linux machine:
 
 | | Slidev ready | First slide rendered |
 |---|---|---|
-| First visit, fresh boot | about 35 s | about 130 s |
-| Later visits, snapshot restore | about 3 s | about 6 s |
+| First visit, prebuilt guest | about 3.5 s | about 6.5 s |
+| Later visits, snapshot restore | about 2.5 s | about 5.5 s |
+| Fresh boot, without a prebuilt guest | about 31 s | about 123 s |
+
+These are from a production build served from localhost, so the first
+visit's 68 MiB download adds its time on a real connection: about 11 s at
+50 Mbit/s. A page boots fresh when no prebuilt guest fits it: a PR preview
+(another base), a browser without cross-origin isolation, or a second tab.
 
 After that, an edit reaches the preview by HMR in 1 to 5 s.
 
@@ -123,11 +143,17 @@ or Edge 137+, Firefox 153+, or Safari 27+.
 ```sh
 pnpm install
 pnpm assets          # downloads alpine.erofs from the unkernel release
-pnpm image           # builds public/images/slidev.erofs and manifest.json in about 8 min
+pnpm image           # builds public/images/slidev.erofs, the prebuilt guests and manifest.json in about 17 min
+pnpm snapshot        # rebuilds only the prebuilt guests and manifest.json, in about 9 min
 pnpm dev             # http://localhost:5173
 ```
 
 `pnpm image` needs `libzstd-dev`, `liblz4-dev`, `uuid-dev`, and autotools.
+The prebuilt guests need the `zstd` CLI and Google Chrome. Run
+`pnpm snapshot` after a change to the guest's boot (`SNAP_FORMAT`), the
+sample deck or the unkernel version; the manifest drops a snapshot that no
+longer matches. `UNSLIDEV_SNAPSHOT_BASES` picks the bases (default
+`"/ /unslidev/"`).
 
 `vite.config.ts` sends the COOP and COEP headers, so the page is
 cross-origin isolated and the kernel can use several worker CPUs. Open
@@ -143,15 +169,18 @@ pick up that worker. The same worker serves the cached disk images on every
 host.
 
 The workflow doesn't build the Slidev image. After `pnpm image`, run
-`pnpm release-image` to upload the image as a GitHub release, then commit the
-`image/release.txt` that it writes.
+`pnpm release-image` to upload the image, the manifest and the prebuilt
+guests as a GitHub release, then commit the `image/release.txt` that it
+writes. The release is named after the manifest's hash, so new snapshots get
+a new one.
 
 Each open pull request also gets a preview at `/<repo>/pr/<number>/`.
 `.github/workflows/preview.yml` builds the PR, and `pages.yml` deploys it
 next to `main`. A bot comment on the PR links the preview and shows whether
 the build is running, failed, or live. Previews share `main`'s images unless
-the PR changes `image/release.txt` or `package.json`. PRs from forks get no
-preview.
+the PR changes `image/release.txt` or `package.json`. A preview has a base of
+its own, so no prebuilt guest fits it and it boots fresh. PRs from forks get
+no preview.
 
 ## Tests
 
@@ -164,14 +193,17 @@ node test/ui.e2e.mjs          # editor UI against the mock guest, dev server on 
 node test/guest.e2e.mjs       # the guest runtime alone, through guest-test.html
 node test/cache.e2e.mjs       # the disk, preview and snapshot caches, without a guest
 node test/app.e2e.mjs         # the whole app against the real guest, dev server on :5173
+node test/prebuilt.e2e.mjs    # the prebuilt guest: first visit, the saved guest after it, the fallback
 node test/files.e2e.mjs       # project files against the real guest: <Foo/> from components/Foo.vue
 ```
 
 ## Limits
 
-- **The first start takes about 2 minutes.** Node, Vite, UnoCSS, and Shiki
-  run on an emulated aarch64 CPU. Later visits restore the saved VM.
-- **The snapshot takes about 900 MB of IndexedDB.**
+- **A fresh boot takes about 2 minutes.** Node, Vite, UnoCSS, and Shiki
+  run on an emulated aarch64 CPU. A first visit restores the prebuilt guest
+  instead and later visits the saved one, but a deck whose headmatter differs
+  from the sample's makes Slidev restart its server after the restore.
+- **The snapshot takes about 460 MiB of IndexedDB.**
 - **Only the baked-in themes work:** default, apple-basic, bricks, seriph,
   and shibainu. The guest has no network, so themes and addons have to be
   baked into the image through `image/app/package.json`.

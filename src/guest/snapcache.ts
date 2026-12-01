@@ -76,12 +76,17 @@ const CHUNK = 8 * 2 ** 20;
 /** Chunk digests in flight at once: digest() copies its input, so this bounds the extra memory to 32 MiB. */
 const IN_FLIGHT = 4;
 
+const digestHead = (n: number, count: number) => {
+	const buf = new Uint8Array(24 + 32 * count);
+	buf.set(new TextEncoder().encode(`${n}:${CHUNK}:`.padEnd(24, " ")));
+	return buf;
+};
+
 /** SHA-256 over the length and the SHA-256 of each 8 MiB chunk of the data: every byte counts. */
 export async function digest(data: Uint8Array<ArrayBuffer>): Promise<string> {
 	const n = data.byteLength;
 	const count = Math.ceil(n / CHUNK);
-	const buf = new Uint8Array(24 + 32 * count);
-	buf.set(new TextEncoder().encode(`${n}:${CHUNK}:`.padEnd(24, " ")));
+	const buf = digestHead(n, count);
 	let next = 0;
 	const lane = async () => {
 		for (let i = next++; i < count; i = next++) {
@@ -91,6 +96,33 @@ export async function digest(data: Uint8Array<ArrayBuffer>): Promise<string> {
 	};
 	await Promise.all(Array.from({ length: IN_FLIGHT }, lane));
 	return `t1:${hex(await crypto.subtle.digest("SHA-256", buf))}`;
+}
+
+/**
+ * digest() of data that is written front to back (a decoder's output):
+ * filled(n) says the first n bytes are final, and each 8 MiB chunk is
+ * hashed as soon as it is, so done() has little left to do.
+ */
+export function digestAsFilled(data: Uint8Array<ArrayBuffer>) {
+	const n = data.byteLength;
+	const count = Math.ceil(n / CHUNK);
+	const buf = digestHead(n, count);
+	const pending: Promise<void>[] = [];
+	let next = 0;
+	const filled = (upTo: number) => {
+		for (; next < count && Math.min(n, (next + 1) * CHUNK) <= upTo; next++) {
+			const i = next;
+			pending.push(crypto.subtle.digest("SHA-256", data.subarray(i * CHUNK, Math.min(n, (i + 1) * CHUNK))).then((d) => buf.set(new Uint8Array(d), 24 + 32 * i)));
+		}
+	};
+	return {
+		filled,
+		async done(): Promise<string> {
+			filled(n);
+			await Promise.all(pending);
+			return `t1:${hex(await crypto.subtle.digest("SHA-256", buf))}`;
+		},
+	};
 }
 
 /** The meta of a complete save, or null. */

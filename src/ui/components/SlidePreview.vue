@@ -296,7 +296,7 @@ defineExpose({ navigate: (no: number) => navigate(no), reload, report: () => rep
 		<span class="spinner" />
 		<span class="loading-text">
 			<strong>Loading the deck from the VM</strong>
-			<span>The first load compiles every slide inside the guest, which can take a minute.</span>
+			<span>The first load after a fresh boot compiles every slide inside the guest, which can take a minute.</span>
 		</span>
 	</div>
 </template>

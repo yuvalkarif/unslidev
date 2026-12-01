@@ -235,6 +235,9 @@ importers:
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
+      zstddec:
+        specifier: 0.3.4
+        version: 0.3.4
     devDependencies:
       '@types/node':
         specifier: ^24.0.0
@@ -1095,6 +1098,9 @@ packages:
     engines: {node: '>= 14.6'}
     hasBin: true
 
+  zstddec@0.3.4:
+    resolution: {integrity: sha512-3Y/NMP6MNdp9b0fWhjCUGiybog7RC3EbUSIJLWnfjylOvnbuGykeu4zYUuH4IRLy5xI7NytXTHN3CWQKIN3cSg==, tarball: https://npm.dev.wixpress.com/api/npm/npm-repos/zstddec/-/zstddec-0.3.4.tgz}
+
 snapshots:
 
   '@babel/helper-string-parser@7.29.14': {}
@@ -1895,3 +1901,5 @@ snapshots:
       stackback: 0.0.2
 
   yaml@2.9.1: {}
+
+  zstddec@0.3.4: {}

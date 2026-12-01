@@ -1,9 +1,9 @@
 # Deploy the editor to GitHub Pages: main at the root, and each open PR's latest
 # preview build (preview.yml) at pr/<number>/. Runs on a push to main and after
 # every Preview run, always from main (the github-pages environment only takes
-# main). The Slidev image is not built here (it takes a while and needs an
-# emulated boot to warm): `pnpm release-image` uploads a local build as a
-# release, and image/release.txt names it.
+# main). The Slidev image and its prebuilt snapshots are not built here (they
+# take a while, and need an emulated boot and Chrome): `pnpm release-image`
+# uploads a local build as a release, and image/release.txt names it.
 name: Pages
 
 on:

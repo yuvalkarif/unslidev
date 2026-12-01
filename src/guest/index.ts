@@ -20,7 +20,10 @@
 // it survives a snapshot. Once the preview has loaded once (Vite has
 // transformed every module), the VM is saved to IndexedDB (snapcache.ts);
 // the next start() restores that instead of booting, which turns minutes
-// into seconds. A restore that fails falls back to a fresh boot.
+// into seconds. A first visit, with no saved guest, restores the prebuilt
+// one from the manifest instead (prebuilt.ts), and saves that one the same
+// way once its preview has loaded. A restore that fails falls back to a
+// fresh boot.
 import { checkSupport, createKernel, decodeSnapshot, encodeSnapshot, webCpuBlocker, type BootProgress, type CreateKernelOptions, type KernelSnapshot, type Subprocess, type WorkerKernel } from "unkernel";
 import type { GuestPhase, GuestStatus, GuestTerminal, ProjectFiles, SlidevGuest } from "./types.ts";
 import { createGuestFiles } from "./files.ts";
@@ -31,8 +34,11 @@ import * as diskcache from "./diskcache.ts";
 import * as snapcache from "./snapcache.ts";
 import { hold, type Release } from "./locks.ts";
 import { serviceWorker, swSupported } from "./sw.ts";
+import { defaultImages, fits, loadManifest, manifestKey, matchSnapshot, type Manifest, type SnapshotEntry } from "./manifest.ts";
+import { DEFAULT_CPUS, DEFAULT_MEMORY_MIB, DEFAULT_PORT, downloadPrebuilt, failedHere, markFailed, PrebuiltNetworkError, takeEarly, type Prebuilt } from "./prebuilt.ts";
 
 export type * from "./types.ts";
+export { manifestKey };
 
 export interface SlidevGuestOptions {
 	/** The Alpine distro image (default "/images/alpine.erofs", relative to the page). */
@@ -41,7 +47,7 @@ export interface SlidevGuestOptions {
 	imageUrl?: string;
 	/** Guest memory in MiB (default 2048; smaller sizes are tried if it cannot be allocated). */
 	memoryMiB?: number;
-	/** Guest CPUs (default: up to 4, from navigator.hardwareConcurrency). */
+	/** Guest CPUs (default 4 where the page can run several, as the prebuilt guest has: a restore needs its exact count). */
 	cpus?: number;
 	/** Slidev's port in the guest (default 3030). */
 	port?: number;
@@ -52,6 +58,8 @@ export interface SlidevGuestOptions {
 	 * on the next start(). Default true. "fresh": ignore and drop a saved one.
 	 */
 	cache?: boolean | "fresh";
+	/** Without a saved guest, restore the manifest's prebuilt one (prebuilt.ts) if it fits. Default true; never with `cache` false or "fresh". */
+	prebuilt?: boolean;
 	/** Extra flags for Slidev's Node (before the script: V8 flags too), for experiments. */
 	nodeOptions?: string;
 }
@@ -72,13 +80,13 @@ const RESTART_NOTICE_MS = 10_000;
 const SNAP_FORMAT = 3;
 const PATH = "/opt/slidev/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
+/** A guest restored from the prebuilt snapshot. */
+interface PrebuiltRun { entry: SnapshotEntry; seeded: Promise<string> }
+
 /** A saved guest could not be used: boot fresh. */
 class RestoreFailed extends Error {}
 /** The disk bytes the guest got are not the images' (manifest.json): boot again, past the HTTP cache. */
 class ImageCorrupt extends Error {}
-
-/** public/images/manifest.json (image/manifest.mjs): size, MD5 and SHA-256 of each image. */
-type Manifest = Record<string, { size: number; md5: string; sha256?: string }>;
 
 /** A disk image as the kernel gets it (resolveDisks()). */
 interface Disk {
@@ -120,19 +128,6 @@ function rebaseDisks(snap: KernelSnapshot, disks: Disk[]) {
 	});
 }
 
-/**
- * The manifest's name for the image at `url`: the entry whose URL (resolved
- * beside the manifest) is `url` exactly, query included, the fragment aside.
- * Else null: another image, or the same path with a query that may pick
- * other bytes.
- */
-export function manifestKey(url: string, m: Manifest | null, manifestUrl: string): string | null {
-	if (!m) return null;
-	const want = new URL(url);
-	want.hash = "";
-	return Object.keys(m).find((k) => new URL(k, manifestUrl).href === want.href) ?? null;
-}
-
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 const mib = (n: number) => `${(n / 2 ** 20).toFixed(0)} MiB`;
@@ -144,7 +139,7 @@ function headmatter(md: string): string {
 }
 
 export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
-	const port = opts.port ?? 3030;
+	const port = opts.port ?? DEFAULT_PORT;
 	let vmId = newVmId();
 	const base = () => `${import.meta.env.BASE_URL}vm/${vmId}/${port}/`;
 	const statusCbs = new Set<(s: GuestStatus) => void>();
@@ -178,6 +173,8 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 	let restarting: Promise<void> | null = null;
 	/** A snapshot being taken: a terminal waits for it, so its shell is never in the warm VM. */
 	let snapshotting: Promise<unknown> | null = null;
+	/** The prebuilt guest failed in this start(): its retries boot fresh. */
+	let prebuiltFailed = false;
 
 	const set = (phase: GuestPhase, message: string, extra: Partial<GuestStatus> = {}) => {
 		status = { phase, message, elapsedMs: t0 ? Math.round(performance.now() - t0) : 0, ...extra };
@@ -297,16 +294,6 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		await waitForServer(kernel, 3 * 60_000);
 	}
 
-	/** public/images/manifest.json, or null (none, or unreadable). */
-	async function loadManifest(url: string): Promise<Manifest | null> {
-		try {
-			const r = await fetch(url, { cache: "no-cache" });
-			return r.ok ? await r.json() as Manifest : null;
-		} catch {
-			return null;
-		}
-	}
-
 	/**
 	 * Where the kernel reads each image, and what it should hold. The
 	 * manifest describes an image only if its URL, query included, is the
@@ -324,9 +311,9 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		return Promise.all(urls.map(async (asked): Promise<Disk> => {
 			const req = new URL(asked);
 			req.hash = "";
-			const rel = manifestKey(req.href, m, manifestUrl) ?? "";
+			const rel = manifestKey(req.href, m?.images ?? null, manifestUrl) ?? "";
 			const name = rel || req.pathname.split("/").pop() || asked;
-			const e = rel && m ? m[rel] : undefined;
+			const e = rel && m ? m.images[rel] : undefined;
 			const sha = e?.sha256;
 			const net = bust(req.href);
 			if (sha && !diskLocks.has(sha)) diskLocks.set(sha, diskcache.holdDisk(sha));
@@ -389,6 +376,51 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		].join("\n"));
 	}
 
+	/**
+	 * Wait for the prebuilt guest's download (prebuilt.ts: decoded and
+	 * checked in a worker), and restore it. Its lock is the guest's from here.
+	 * Null when it cannot be used, for whatever reason: boot fresh.
+	 */
+	async function restorePrebuilt(pre: Prebuilt, disks: Disk[], kernelOpts: CreateKernelOptions): Promise<{ kernel: WorkerKernel; prebuilt: PrebuiltRun } | null> {
+		const { entry } = pre;
+		vmLock = pre.lock;
+		let downloading = true;
+		try {
+			const tw = performance.now();
+			const total = mib(entry.size);
+			set("booting", `Downloading the warm guest (0 of ${total})`, { progress: 0 });
+			pre.onProgress((loaded, size) => {
+				if (downloading && !stopped) set("booting", `Downloading the warm guest (${(loaded / 2 ** 20).toFixed(0)} of ${total})`, { progress: loaded / size });
+			});
+			const [{ bytes, ms }, kernelModule] = await Promise.all([pre.data, pre.kernel]);
+			downloading = false;
+			if (stopped) throw new Error("stopped");
+			const tr = performance.now();
+			set("booting", `Restoring the warm guest (${mib(bytes.byteLength)})`);
+			const snap = decodeSnapshot(bytes); // copies the memory out: `bytes` go once this returns
+			rebaseDisks(snap, disks);
+			let compiled = kernelModule ? `; the kernel compiled beside the download in ${kernelModule.ms} ms` : "";
+			const onProgress = (p: BootProgress) => { if (p.stage === "compiled") compiled = `, of which the kernel's download and compile ${Math.round(p.ms)} ms`; };
+			const kernel = await createKernel({
+				...kernelOpts, ...(kernelModule ? { kernel: kernelModule.module } : {}), worker: true, restore: snap, transferRestore: true, onProgress,
+			}) as WorkerKernel;
+			hostLog(`[guest] restored the prebuilt guest (${mib(entry.size)} download, ${mib(bytes.byteLength)} snapshot): its download started ${Math.round(pre.startedAt)} ms ` +
+				`into the page, download + decode ${ms.download} ms, check ${ms.check} ms; waited ${Math.round(tr - tw)} ms for it, restore ${Math.round(performance.now() - tr)} ms${compiled}`);
+			return { kernel, prebuilt: { entry, seeded: pre.seeded } };
+		} catch (e) {
+			downloading = false;
+			const msg = (e as Error)?.message ?? String(e);
+			if (stopped) { pre.cancel(); vmLock = null; throw e; }
+			hostLog(`[guest] could not use the prebuilt guest (${msg}): booting fresh`);
+			// A refused restore or bad bytes would fail again: not downloaded again here. A network error might not.
+			// (A RangeError: this browser had no memory for it, this time.)
+			if (!(e instanceof PrebuiltNetworkError) && !(e instanceof RangeError)) markFailed(entry);
+			pre.cancel();
+			vmLock = null;
+			return null;
+		}
+	}
+
 	/** bust: a query added to the image URLs, so that nothing comes from the HTTP cache (after damaged bytes). */
 	async function boot(bust = "") {
 		slidevExit = null;
@@ -401,9 +433,9 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		if (!swSupported()) throw new Error("The preview needs service workers (a secure context: https or localhost).");
 		if (!crossOriginIsolated) hostLog("[guest] the page is not cross-origin isolated: one CPU, slower");
 		const cpuBlock = webCpuBlocker({ worker: true });
-		const cores = navigator.hardwareConcurrency || 2;
-		const cpus = cpuBlock ? 1 : Math.max(1, opts.cpus ?? Math.min(4, cores));
-		const memoryMiB = opts.memoryMiB ?? 2048;
+		// Not from hardwareConcurrency: a restore needs the snapshot's CPUs, and 4 on 2 cores costs little.
+		const cpus = cpuBlock ? 1 : Math.max(1, opts.cpus ?? DEFAULT_CPUS);
+		const memoryMiB = opts.memoryMiB ?? DEFAULT_MEMORY_MIB;
 		if (cpuBlock) hostLog(`[guest] one CPU only: ${cpuBlock}`);
 		const sw = serviceWorker(); // registers while the kernel boots
 		sw.catch(() => {});
@@ -411,27 +443,35 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		const consoleText = new TextDecoder();
 		const abs = (u: string) => new URL(u, location.href).href;
 		const busted = (u: string) => bust ? `${u}${u.includes("?") ? "&" : "?"}v=${bust}` : u;
-		// VITE_IMAGES_BASE: PR previews on GitHub Pages share the main site's images.
-		const images = import.meta.env.VITE_IMAGES_BASE ?? `${import.meta.env.BASE_URL}images/`;
 		// As asked: the manifest matches these, and busted() is added only for the fetch.
-		const distroUrl = abs(opts.distroUrl ?? `${images}alpine.erofs`);
-		const imageUrl = abs(opts.imageUrl ?? `${images}slidev.erofs`);
+		const defaults = defaultImages();
+		const distroUrl = opts.distroUrl ? abs(opts.distroUrl) : defaults.distroUrl;
+		const imageUrl = opts.imageUrl ? abs(opts.imageUrl) : defaults.imageUrl;
 
+		// The prebuilt guest: only where a saved one would be restored and saved too.
+		const wantPrebuilt = opts.prebuilt !== false && cacheMode === true && !prebuiltFailed && !bust;
 		if (cacheMode === "fresh") { await snapcache.drop(); cacheMode = true; }
 		const appBase = import.meta.env.BASE_URL;
 		const metaP = cacheMode ? snapcache.loadMeta() : Promise.resolve(null);
 		const manifestUrl = new URL("manifest.json", imageUrl).href;
-		const manifest = await loadManifest(manifestUrl);
+		// src/early.ts may have read the manifest and started the prebuilt guest's download already.
+		// (Not kept as an object: `pre` is dropped once restored, and with it the snapshot's ~400 MiB.)
+		const early = await takeEarly(manifestUrl);
+		let pre: Prebuilt | null = early?.prebuilt ?? null;
+		if (pre && !wantPrebuilt) { pre.cancel(); pre = null; }
+		const manifest = early ? early.manifest : await loadManifest(manifestUrl);
+		if (early) early.prebuilt = null;
 		const diskUrls = [distroUrl, imageUrl];
 		// After damaged bytes (bust), the network only.
 		let disks = await resolveDisks(diskUrls, manifest, manifestUrl, busted, !bust);
 		// Images that no deployment has used for a while (diskcache.ts): never this manifest's.
-		void diskcache.prune(Object.values(manifest ?? {}).flatMap((e) => e.sha256 ? [e.sha256] : []))
+		void diskcache.prune(Object.values(manifest?.images ?? {}).flatMap((e) => e.sha256 ? [e.sha256] : []))
 			.then((gone) => { if (gone.length) hostLog(`[guest] dropped ${gone.length} unused image${gone.length > 1 ? "s" : ""} from the browser's cache`); });
 		if (disks.some((d) => d.cached)) hostLog(`[guest] disk images from the browser's cache: ${disks.filter((d) => d.cached).map((d) => d.name).join(", ")}`);
-		const common = (ds: Disk[]): CreateKernelOptions => {
+		// prefetch false: the prebuilt guest reads ~1 MiB of the image for its first slide, not all of it.
+		const common = (ds: Disk[], prefetchImage = opts.prefetchImage !== false): CreateKernelOptions => {
 			const img = ds[1]!;
-			const prefetch = opts.prefetchImage !== false && img.size ? { prefetch: img.size } : {};
+			const prefetch = prefetchImage && img.size ? { prefetch: img.size } : {};
 			return {
 				cpus,
 				distro: ds[0]!.url,
@@ -449,8 +489,15 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		const meta = await metaP;
 		let kernel: WorkerKernel | null = null;
 		let restored = false;
-		const usable = meta && meta.format === SNAP_FORMAT && meta.appBase === appBase && meta.cpus === cpus && meta.memoryMiB === memoryMiB &&
-			meta.port === port && meta.disks.join("\n") === diskIds.join("\n");
+		const fit = { format: SNAP_FORMAT, appBase, cpus, memoryMiB, port, disks: diskIds };
+		const usable = meta && fits(meta, fit);
+		// The saved guest wins over the prebuilt one (it is this browser's, and local); else the manifest's for this page.
+		const entry = wantPrebuilt && manifest ? matchSnapshot(manifest.snapshots, fit) : null;
+		if (pre && (usable || pre.entry.sha256 !== entry?.sha256)) {
+			if (!usable) hostLog("[guest] the prebuilt guest does not fit this page's settings or images: not used");
+			pre.cancel();
+			pre = null;
+		}
 		if (meta && !usable) {
 			// Another deployment's (another base) is left alone unless this one saves over it.
 			hostLog(meta.appBase !== appBase && meta.format === SNAP_FORMAT
@@ -481,6 +528,22 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 				vmLock = null;
 				claimed();
 			}
+		}
+		// No saved guest: the prebuilt one, unless it failed here before or another tab runs it.
+		let prebuilt: PrebuiltRun | null = null;
+		if (!kernel && entry && !pre) {
+			if (failedHere(entry)) hostLog("[guest] the prebuilt guest did not work in this browser before: booting fresh");
+			else {
+				const lock = await hold(`kw-vm-${entry.vmId}`, { ifAvailable: true });
+				if (lock) pre = downloadPrebuilt(entry, manifestUrl, lock);
+				else hostLog("[guest] the prebuilt guest runs in another tab: booting fresh");
+			}
+		}
+		if (!kernel && pre) {
+			const r = await restorePrebuilt(pre, disks, common(disks, false));
+			pre = null;
+			if (r) ({ kernel, prebuilt } = r);
+			if (kernel) { vmId = entry!.vmId; restored = true; }
 		}
 		// A fresh guest: its new vmId's lock (nobody else has that vmId), held while it runs.
 		if (!kernel) vmLock = await hold(`kw-vm-${vmId}`);
@@ -527,25 +590,36 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 			// ---- a saved guest: Slidev is up already; give it this deck ----
 			set("starting", "Resuming Slidev");
 			mounted = true;
-			// The saved guest dropped its file cache: it reads the images again, so check them too.
-			const check = verifyDisks(k, want);
+			// The saved guest dropped its file cache: it reads the images again, so check them too. Not the
+			// prebuilt guest's: reading all of slidev.erofs costs a first visit more than its first slide does,
+			// and cacheDisks() checks each image's SHA-256 later.
+			const check = prebuilt ? Promise.resolve(null) : verifyDisks(k, want);
 			try {
+				const ts = performance.now();
 				await followLog(k, false);
 				// The saved Slidev had another project: this one first, so the preview never shows that.
 				const before = await files.readFile(ENTRY).then((b) => headmatter(new TextDecoder().decode(b)), () => null);
 				const marks = restartMarks;
 				const r = await syncStarted();
+				const tsync = performance.now();
 				const after = headmatter(new TextDecoder().decode(project.get(ENTRY) ?? new Uint8Array()));
 				const restartFiles = [...r.written, ...r.removed].some((p) => restartsSlidev(p));
 				await settleAfterSync(k, marks, before !== after || restartFiles);
 				await waitForServer(k, 20_000);
+				if (prebuilt) hostLog(`[guest] the prebuilt Slidev answers: project synced in ${Math.round(tsync - ts)} ms, then ${Math.round(performance.now() - tsync)} ms`);
 			} catch (e) {
 				const bad = await check;
 				if (bad) throw new ImageCorrupt(bad);
+				if (prebuilt && !stopped) { markFailed(prebuilt.entry); prebuiltFailed = true; }
 				throw new RestoreFailed(`the restored Slidev does not answer (${(e as Error)?.message ?? e})`);
 			}
 			const bad = await check;
 			if (bad) throw new ImageCorrupt(bad);
+			// The preview pack (prebuilt.ts) should be in the preview's cache before the preview asks.
+			if (prebuilt) {
+				const seeded = await Promise.race([prebuilt.seeded, sleep(3000).then(() => "not yet seeded: the preview goes on without")]);
+				hostLog(`[guest] prebuilt preview cache: ${seeded}`);
+			}
 		} else {
 			// ---- mounting ----
 			set("mounting", "Mounting the Slidev runtime");
@@ -587,7 +661,10 @@ export function createSlidevGuest(opts: SlidevGuestOptions = {}): SlidevGuest {
 		set("ready", restored ? "Slidev is running (resumed)" : "Slidev is running");
 		hostLog(`[guest] ready in ${status.elapsedMs} ms: ${base()}`);
 		void files.startWatching();
-		const saved = cacheMode && !restored ? saveWhenWarm(k, { format: SNAP_FORMAT, disks: disks.map((d) => d.id), cpus, memoryMiB, appBase, vmId, port, savedAt: 0, bytes: 0, digest: "" }) : Promise.resolve();
+		const saveMeta: snapcache.SnapMeta = { format: SNAP_FORMAT, disks: disks.map((d) => d.id), cpus, memoryMiB, appBase, vmId, port, savedAt: 0, bytes: 0, digest: "" };
+		// The prebuilt guest is saved as a fresh one is: from this guest once its preview has loaded, not
+		// the downloaded bytes, whose restore would pay this first load again (UnoCSS, the deck's modules).
+		const saved = cacheMode && (!restored || prebuilt) ? saveWhenWarm(k, saveMeta) : Promise.resolve();
 		// Then keep the images the kernel read from the network in the disk cache, for the next start.
 		void saved.then(() => cacheDisks(k, disks));
 		// While this guest runs, its cached images count as in use, so that no other deployment prunes them.

@@ -1,8 +1,8 @@
 // The warm-up run of image/build.sh: boots the staged Slidev image in unkernel
 // under Node exactly as the browser guest does (src/guest/index.ts: the same
 // mounts, /work overlay, flags and environment), lets Slidev serve a deck,
-// crawls the page's whole module graph (as a browser would load it, dynamic
-// imports included), then switches the deck to each other baked-in theme
+// crawls the page's whole module graph (crawl.mjs: as a browser would load it,
+// dynamic imports included), then switches the deck to each other baked-in theme
 // (Slidev restarts its server on a theme change) and crawls again, and takes
 // out of the overlay's upper layer what that
 // run wrote that the next one can reuse:
@@ -19,6 +19,7 @@
 //   node image/warm.mjs <slidev.erofs> <alpine.erofs> <deck.md> <out.tar>
 import { readFileSync, writeFileSync } from "node:fs";
 import { createKernel } from "unkernel";
+import { guestGet, settle as settleCrawl } from "./crawl.mjs";
 
 const [image, distro, deckPath, outTar] = process.argv.slice(2);
 if (!outTar) throw new Error("usage: warm.mjs <slidev.erofs> <alpine.erofs> <deck.md> <out.tar>");
@@ -61,74 +62,11 @@ try {
 		`setsid sh -c 'node --require /tmp/exit-on-term.cjs ${args.join(" ")} > /tmp/slidev.log 2>&1; echo "exit $?" >> /tmp/slidev.log' </dev/null >/dev/null 2>&1 &`,
 	].join("\n"));
 
-	const get = async (path) => {
-		for (let i = 0; ; i++) {
-			try {
-				const r = await vm.fetch(`http://localhost:${PORT}${path}`, { headers: { accept: path === BASE ? "text/html" : "*/*" } });
-				return { status: r.status, type: r.headers.get("content-type") ?? "", text: await r.text() };
-			} catch (e) {
-				if (i > 600) throw e;
-				await new Promise((r) => setTimeout(r, 500));
-			}
-		}
-	};
+	const get = guestGet(vm, PORT, BASE);
 	const first = await get(BASE);
 	say(`Slidev answers (${first.status})`);
-
-	/** Fetch the page and every module it imports, statically or dynamically, as a browser would. */
-	async function crawl() {
-		const page = await get(BASE);
-		const entries = [...page.text.matchAll(/<script[^>]+src="([^"]+)"/g)].map((m) => m[1]);
-		if (page.status !== 200 || !entries.some((u) => u.endsWith("/main.ts"))) throw new Error(`the page (${page.status}) has no client entry (main.ts):\n${page.text.slice(0, 2000)}`);
-		const seen = new Set(entries);
-		const queue = [...entries];
-		const failed = [];
-		const IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*)["']([^"']+)["']/g;
-		const next = async () => {
-			for (;;) {
-				const u = queue.shift();
-				if (u === undefined) return;
-				const r = await get(u);
-				if (r.status >= 400) { failed.push(`${r.status} ${u}`); continue; }
-				// Pre-bundled deps (shiki's hundreds of language chunks among them) import only each other.
-				if (u.includes("/node_modules/.vite/deps/")) continue;
-				if (!/javascript/.test(r.type)) continue;
-				for (const m of r.text.matchAll(IMPORT)) {
-					const spec = m[1];
-					if (!spec.startsWith("/") && !spec.startsWith(".")) continue;
-					const abs = new URL(spec, `http://x${u}`);
-					const p = abs.pathname + abs.search;
-					if (!p.startsWith(BASE) || seen.has(p)) continue;
-					seen.add(p);
-					queue.push(p);
-				}
-			}
-		};
-		// Several at a time, as a browser asks; new entries arrive while workers run.
-		for (let round = 0; queue.length; round++) await Promise.all(Array.from({ length: 8 }, next));
-		return { modules: seen.size, failed };
-	}
-	const optimizations = async () => ((await sh("cat /tmp/slidev.log")).stdout.match(/optimiz/gi) ?? []).length;
-	/**
-	 * Crawl until a crawl loads every module (the client entry among them) and sets off no
-	 * re-optimization of Vite's deps. A module that fails while the deps are re-optimized
-	 * (504 Outdated Optimize Dep) loads on a later crawl; one that still fails after a few
-	 * fails the build, so a broken image is not packed.
-	 */
-	async function settle(label) {
-		for (let attempt = 1; ; attempt++) {
-			const before = await optimizations();
-			const c = await crawl();
-			const reoptimized = (await optimizations()) > before;
-			say(`${label}: crawled ${c.modules} modules (${c.failed.length} failed${reoptimized ? ", deps re-optimized" : ""})`);
-			if (!c.failed.length && !reoptimized) return;
-			if (attempt === 5) {
-				const log = (await sh("tail -n 40 /tmp/slidev.log")).stdout;
-				throw new Error(`${label}: modules still fail after ${attempt} crawls:\n${c.failed.slice(0, 20).join("\n")}\n--- slidev.log\n${log}`);
-			}
-			await new Promise((r) => setTimeout(r, 5000)); // let the optimizer finish and the page reload
-		}
-	}
+	const slidevLog = async () => (await sh("cat /tmp/slidev.log")).stdout;
+	const settle = (label) => settleCrawl(label, { get, base: BASE, log: slidevLog, say });
 	await settle("default");
 
 	// Each other theme: Slidev restarts in the same process (theme change), loads the theme's
