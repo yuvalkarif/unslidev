@@ -1,0 +1,49 @@
+# Publish the relay (mcp/) to npm as unslidev-mcp, at the version in
+# mcp/package.json. Run it from the Actions tab (or `gh workflow run
+# publish-mcp.yml`) after bumping that version on main.
+#
+# It signs in with the NPM_TOKEN secret, a granular token from the npm account
+# that owns the package. Once the package exists, npm's trusted publishing
+# (package settings on npmjs.com, this repo and this workflow file) can take
+# its place: npm then signs in through GitHub's OIDC, and the secret can go.
+name: Publish unslidev-mcp
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # npm provenance, and trusted publishing
+
+concurrency:
+  group: publish-mcp
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: pnpm exec vitest run mcp
+      - name: Already published?
+        id: check
+        working-directory: mcp
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          if npm view "unslidev-mcp@$version" version >/dev/null 2>&1; then
+            echo "unslidev-mcp@$version is already on npm: bump mcp/package.json first." >> "$GITHUB_STEP_SUMMARY"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish
+        if: steps.check.outputs.skip != 'true'
+        working-directory: mcp
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          npm publish --provenance --access public
+          echo "Published unslidev-mcp@$(node -p 'require("./package.json").version'): https://www.npmjs.com/package/unslidev-mcp" >> "$GITHUB_STEP_SUMMARY"
